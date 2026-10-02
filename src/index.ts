@@ -11,7 +11,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 const app = express();
-const PORT = 7070;
+const PORT = Number(process.env.PORT) || 7070;
+// Bind loopback by default: the API has no authentication and can read trades
+// and trigger scans, so it should not be reachable from the LAN. Override with
+// HOST=0.0.0.0 only if remote access is genuinely wanted.
+const HOST = process.env.HOST || "127.0.0.1";
 
 app.use(express.json());
 app.use("/api", scanRouter);
@@ -21,8 +25,8 @@ app.get("/", (_req, res) => {
   res.sendFile(path.join(__dirname, "server", "views", "index.html"));
 });
 
-app.listen(PORT, async () => {
-  console.log(`SwingBro running at http://localhost:${PORT}`);
+app.listen(PORT, HOST, async () => {
+  console.log(`SwingBro running at http://${HOST}:${PORT}`);
 
   // Watch auth continuously: pick up a live session from a sibling app if one
   // is available, otherwise wait for a manual Kite login.

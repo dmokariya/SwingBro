@@ -196,6 +196,21 @@
     return (((to - from) / from) * 100).toFixed(1);
   }
 
+  // Weekdays elapsed, matching the trading-day expiry horizon used on the server.
+  function tradingDaysBetween(from, to) {
+    let count = 0;
+    const d = new Date(from);
+    d.setHours(0, 0, 0, 0);
+    const end = new Date(to);
+    end.setHours(0, 0, 0, 0);
+    while (d < end) {
+      d.setDate(d.getDate() + 1);
+      const dow = d.getDay();
+      if (dow !== 0 && dow !== 6) count++;
+    }
+    return count;
+  }
+
   async function handleAuth() {
     const res = await api("/auth/url");
     if (res.error) { showError(res.error); return; }
@@ -410,7 +425,7 @@
       const pnl = t.pnlPct;
       const pnlClass = pnl == null ? "" : pnl >= 0 ? "pnl pos" : "pnl neg";
       const pnlText = pnl == null ? "-" : (pnl >= 0 ? "+" : "") + pnl.toFixed(2) + "%";
-      const daysOpen = Math.max(0, Math.round((now - new Date(t.entryAt)) / 86400000));
+      const daysOpen = Math.max(0, tradingDaysBetween(new Date(t.entryAt), new Date(now)));
       const dirClass = t.direction === "BUY" ? "signal-buy" : "signal-sell";
 
       return `

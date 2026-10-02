@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { applyBar, type Bar, type TrackedTrade } from "./trades.js";
+import { applyBar, addTradingDays, type Bar, type TrackedTrade } from "./trades.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -86,4 +86,25 @@ test("a SELL trade profits when price falls to target", () => {
   applyBar(trade, bar({ high: 101, low: 89, close: 90 }));
   assert.equal(trade.status, "target_hit");
   assert.ok((trade.pnlPct ?? 0) > 0);
+});
+
+test("addTradingDays skips weekends", () => {
+  const friday = new Date("2026-10-02T12:00:00"); // Friday
+  assert.equal(addTradingDays(friday, 1).getDay(), 1); // Monday
+  const thursday = new Date("2026-10-01T12:00:00"); // Thursday
+  assert.equal(addTradingDays(thursday, 2).getDay(), 1); // Monday
+  const saturday = new Date("2026-10-03T10:00:00"); // Saturday
+  assert.equal(addTradingDays(saturday, 1).getDay(), 1); // Monday
+});
+
+test("addTradingDays(0) returns the same instant", () => {
+  const d = new Date("2026-10-02T12:00:00");
+  assert.equal(addTradingDays(d, 0).getTime(), d.getTime());
+});
+
+test("addTradingDays(5) from a Monday lands on the next Monday", () => {
+  const monday = new Date("2026-09-28T09:00:00");
+  const result = addTradingDays(monday, 5);
+  assert.equal(result.getDay(), 1);
+  assert.equal(result.getDate(), 5); // Mon 2026-10-05
 });

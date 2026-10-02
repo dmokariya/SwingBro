@@ -30,8 +30,6 @@ export interface TrackedTrade {
   closedAt: string | null;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 export function loadTrades(): TrackedTrade[] {
   return readJson<TrackedTrade[]>(TRADES_FILE, []);
 }
@@ -44,6 +42,23 @@ function toDateStr(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
     d.getDate()
   ).padStart(2, "0")}`;
+}
+
+/**
+ * `days` trading days after `from`, skipping weekends, keeping the same
+ * time-of-day. Exchange holidays are not modelled (no NSE calendar is bundled),
+ * so this only ever over-counts available sessions, which is the safe direction
+ * for an expiry horizon.
+ */
+export function addTradingDays(from: Date, days: number): Date {
+  const d = new Date(from.getTime());
+  let remaining = Math.max(0, Math.floor(days));
+  while (remaining > 0) {
+    d.setDate(d.getDate() + 1);
+    const dow = d.getDay();
+    if (dow !== 0 && dow !== 6) remaining--;
+  }
+  return d;
 }
 
 /**
@@ -81,7 +96,7 @@ export function recordCandidates(candidates: Candidate[]): TrackedTrade[] {
       targetPrice: c.targetPrice,
       stopLoss: c.stopLoss,
       durationDays: duration,
-      expectedBy: new Date(now.getTime() + duration * DAY_MS).toISOString(),
+      expectedBy: addTradingDays(now, duration).toISOString(),
       engines: (c.signals || [])
         .filter((s) => s.signal === c.finalSignal)
         .map((s) => s.engine),
@@ -174,8 +189,6 @@ export async function refreshPrices(tokens: KiteTokens): Promise<{ updated: numb
   }
 
   const to = new Date();
-  const from = new Date();
-  from.setDate(from.getDate() - 10);
 
   let updated = 0;
   let failed = 0;
@@ -186,6 +199,14 @@ export async function refreshPrices(tokens: KiteTokens): Promise<{ updated: numb
       failed++;
       continue;
     }
+
+    // Fetch from the oldest open trade's entry (with a one-day cushion) rather
+    // than a fixed 10-day window: otherwise a trade that stays open past that
+    // window has all its bars skipped and can never resolve or expire.
+    const earliest = Math.min(...group.map((t) => new Date(t.entryAt).getTime()));
+    const from = new Date(earliest);
+    from.setDate(from.getDate() - 1);
+
     try {
       const res = await kiteGet<{ candles: any[][] }>(
         tokens,
