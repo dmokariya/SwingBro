@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>SwingBro</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#0a0a0f; color:#e0e0e0; padding:24px; }
+  h1 { font-size:24px; margin-bottom:8px; color:#00d4aa; }
+  .meta { color:#888; font-size:13px; margin-bottom:20px; }
+  .controls { display:flex; gap:12px; margin-bottom:20px; flex-wrap:wrap; }
+  button { background:#00d4aa; color:#000; border:none; padding:10px 20px; border-radius:6px; font-weight:600; cursor:pointer; font-size:14px; }
+  button:hover { background:#00b894; }
+  button:disabled { background:#444; color:#888; cursor:not-allowed; }
+  .btn-auth { background:#f59e0b; }
+  .btn-auth:hover { background:#d97706; }
+  .btn-ghost { background:transparent; color:#888; border:1px solid #2a2a3e; }
+  .btn-ghost:hover { background:#1a1a2e; color:#e0e0e0; }
+  .auth-box { display:flex; align-items:center; gap:10px; background:#1a1a2e; padding:10px 16px; border-radius:8px; margin-bottom:16px; font-size:13px; flex-wrap:wrap; }
+  .dot { width:9px; height:9px; border-radius:50%; background:#6b7280; flex-shrink:0; }
+  .dot.ok { background:#00d4aa; box-shadow:0 0 8px #00d4aa88; }
+  .dot.warn { background:#f59e0b; box-shadow:0 0 8px #f59e0b88; }
+  .dot.bad { background:#ef4444; box-shadow:0 0 8px #ef444488; }
+  .auth-meta { color:#666; font-size:12px; margin-left:auto; }
+  .stats { display:flex; gap:24px; margin-bottom:20px; flex-wrap:wrap; }
+  .stat { background:#1a1a2e; padding:12px 20px; border-radius:8px; }
+  .stat .val { font-size:28px; font-weight:700; color:#00d4aa; }
+  .stat .label { font-size:12px; color:#888; margin-top:4px; }
+  table { width:100%; border-collapse:collapse; background:#1a1a2e; border-radius:8px; overflow:hidden; }
+  th, td { padding:12px 16px; text-align:left; border-bottom:1px solid #2a2a3e; }
+  th { background:#16162a; font-size:12px; color:#888; text-transform:uppercase; letter-spacing:0.5px; }
+  tr:hover { background:#1e1e36; }
+  .signal-buy { color:#00d4aa; font-weight:700; }
+  .signal-sell { color:#ef4444; font-weight:700; }
+  .signal-conflict { color:#f59e0b; font-weight:700; }
+  .conf-high { background:#00d4aa22; color:#00d4aa; padding:2px 8px; border-radius:4px; font-size:12px; }
+  .conf-medium { background:#f59e0b22; color:#f59e0b; padding:2px 8px; border-radius:4px; font-size:12px; }
+  .conf-low { background:#6b728022; color:#6b7280; padding:2px 8px; border-radius:4px; font-size:12px; }
+  .conflict-badge { background:#f59e0b22; color:#f59e0b; padding:2px 8px; border-radius:4px; font-size:12px; font-weight:700; }
+  .engine-list { font-size:12px; color:#888; }
+  .engine-list span { display:inline-block; margin:2px 4px; padding:2px 6px; background:#16162a; border-radius:3px; }
+  .engine-list .buy { color:#00d4aa; }
+  .engine-list .sell { color:#ef4444; }
+  .engine-list b { color:#555; font-weight:600; font-size:10px; }
+  .wtag { display:inline-block; background:#f59e0b22; color:#f59e0b; border-radius:3px; padding:0 4px; font-size:10px; font-weight:700; vertical-align:middle; }
+  .empty { text-align:center; padding:60px 20px; color:#555; }
+  .error { background:#ef444422; color:#ef4444; padding:12px 20px; border-radius:8px; margin-bottom:16px; }
+  .detail-row { font-size:12px; color:#888; padding:8px 16px; border-top:1px solid #2a2a3e; }
+  .detail-row td { border:none; }
+  .reason { color:#666; font-style:italic; margin-top:4px; }
+  .delta { font-size:12px; font-weight:600; }
+  .delta.up { color:#00d4aa; }
+  .delta.down { color:#ef4444; }
+  .btn-sm { padding:6px 14px; font-size:13px; margin-bottom:12px; }
+  .scan-banner { display:flex; align-items:center; gap:10px; padding:12px 16px; border-radius:8px; margin-bottom:16px; font-size:14px; font-weight:500; }
+  .scan-banner.running { background:#f59e0b1a; color:#f59e0b; }
+  .scan-banner.done { background:#00d4aa1a; color:#00d4aa; }
+  .scan-banner.error { background:#ef44441a; color:#ef4444; }
+  .scan-icon.running::after { content:""; width:12px; height:12px; border:2px solid #f59e0b; border-right-color:transparent; border-radius:50%; animation:spin .8s linear infinite; }
+  .scan-icon.done::before { content:"✓"; }
+  .scan-icon.error::before { content:"✕"; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .section { font-size:15px; color:#888; margin:28px 0 12px; font-weight:600; text-transform:uppercase; letter-spacing:0.6px; }
+  .section-hint { text-transform:none; letter-spacing:0; font-weight:400; color:#555; font-size:12px; margin-left:10px; }
+  .stats-tight { margin-bottom:12px; }
+  .stat .val.win { color:#00d4aa; }
+  .stat .val.loss { color:#ef4444; }
+  .agree { font-weight:700; font-size:13px; }
+  .agree.a3 { color:#00d4aa; }
+  .agree.a2 { color:#f59e0b; }
+  .agree.a1 { color:#6b7280; }
+  .pnl.pos { color:#00d4aa; font-weight:600; }
+  .pnl.neg { color:#ef4444; font-weight:600; }
+  .status { font-size:12px; padding:2px 8px; border-radius:4px; font-weight:600; white-space:nowrap; }
+  .status.tracking { background:#3b82f622; color:#60a5fa; }
+  .status.target_hit { background:#00d4aa22; color:#00d4aa; }
+  .status.stop_hit { background:#ef444422; color:#ef4444; }
+  .status.expired { background:#6b728022; color:#9ca3af; }
+  @media (max-width: 768px) {
+    table { font-size:13px; }
+    th, td { padding:8px 10px; }
+  }
+</style>
+</head>
+<body>
+<h1>SwingBro</h1>
+<p class="meta">Nifty 500 Swing Candidate Scanner</p>
+
+<div class="controls">
+  <button id="scanBtn" onclick="doScan()">Scan Now</button>
+  <button id="authBtn" class="btn-auth" onclick="handleAuth()">Log in to Kite</button>
+  <button id="refreshBtn" class="btn-ghost" onclick="refreshAuth()">Check session</button>
+</div>
+
+<div id="authBox" class="auth-box">
+  <span class="dot" id="authDot"></span>
+  <span id="authMsg">Checking session…</span>
+  <span class="auth-meta" id="authMeta"></span>
+</div>
+
+<div id="errorBox" style="display:none"></div>
+
+<div id="scanBanner" class="scan-banner" style="display:none">
+  <span class="scan-icon" id="scanIcon"></span>
+  <span id="scanText"></span>
+</div>
+
+<div class="stats">
+  <div class="stat"><div class="val" id="candidateCount">-</div><div class="label">Candidates</div></div>
+  <div class="stat"><div class="val" id="lastScan">-</div><div class="label">Last Scan</div></div>
+  <div class="stat"><div class="val" id="buyCount">-</div><div class="label">Buys</div></div>
+  <div class="stat"><div class="val" id="sellCount">-</div><div class="label">Sells</div></div>
+  <div class="stat"><div class="val" id="conflictCount">-</div><div class="label">Conflicts</div></div>
+  <div class="stat"><div class="val" id="coverage">-</div><div class="label">Coverage</div></div>
+</div>
+
+<h2 class="section">Candidates</h2>
+<table>
+  <thead>
+    <tr>
+      <th>Symbol</th>
+      <th>Signal</th>
+      <th>Agree</th>
+      <th>Current</th>
+      <th>Target</th>
+      <th>Stop Loss</th>
+      <th>Duration</th>
+      <th>Confidence</th>
+      <th>Engines</th>
+    </tr>
+  </thead>
+  <tbody id="tbody">
+    <tr><td colspan="9" class="empty">Click "Scan Now" to find swing candidates</td></tr>
+  </tbody>
+</table>
+
+<h2 class="section">Tracked Trades
+  <span class="section-hint">suggested direction vs. what actually happened</span>
+</h2>
+
+<div class="stats stats-tight">
+  <div class="stat"><div class="val" id="openCount">-</div><div class="label">Open</div></div>
+  <div class="stat"><div class="val win" id="targetCount">-</div><div class="label">Target Hit</div></div>
+  <div class="stat"><div class="val loss" id="stopCount">-</div><div class="label">Stop Hit</div></div>
+  <div class="stat"><div class="val" id="expiredCount">-</div><div class="label">Expired</div></div>
+  <div class="stat"><div class="val" id="winRate">-</div><div class="label">Win Rate</div></div>
+  <div class="stat"><div class="val" id="avgPnl">-</div><div class="label">Avg P&amp;L</div></div>
+</div>
+
+<button id="refreshTrades" class="btn-ghost btn-sm" onclick="refreshTrades()">Refresh prices</button>
+
+<table>
+  <thead>
+    <tr>
+      <th>Symbol</th>
+      <th>Direction</th>
+      <th>Entry</th>
+      <th>Now</th>
+      <th>P&amp;L</th>
+      <th>Target</th>
+      <th>Stop</th>
+      <th>Days Open</th>
+      <th>Status</th>
+    </tr>
+  </thead>
+  <tbody id="tradesBody">
+    <tr><td colspan="9" class="empty">No tracked trades yet</td></tr>
+  </tbody>
+</table>
+
+<script>
+  const API = "/api";
+
+  async function api(path, opts = {}) {
+    const res = await fetch(API + path, {
+      headers: { "Content-Type": "application/json" },
+      ...opts
+    });
+    return res.json();
+  }
+
+  function showError(msg) {
+    const box = document.getElementById("errorBox");
+    box.textContent = msg;
+    box.style.display = "block";
+    setTimeout(() => box.style.display = "none", 6000);
+  }
+
+  function fmt(n) {
+    return typeof n === "number" ? n.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "-";
+  }
+
+  function pct(from, to) {
+    if (!from || !to) return null;
+    return (((to - from) / from) * 100).toFixed(1);
+  }
+
+  async function handleAuth() {
+    const res = await api("/auth/url");
+    if (res.error) { showError(res.error); return; }
+    if (res.note) showError(res.note);
+    window.open(res.url, "_blank", "width=520,height=680");
+  }
+
+  async function refreshAuth() {
+    const btn = document.getElementById("refreshBtn");
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+    try {
+      renderAuth(await api("/status"));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Check session";
+    }
+  }
+
+  function renderAuth(s) {
+    const dot = document.getElementById("authDot");
+    dot.className = "dot " + (s.authenticated ? "ok" : s.expired || s.rejected ? "bad" : "warn");
+    document.getElementById("authMsg").textContent = s.message || "";
+
+    const bits = [];
+    if (s.userId) bits.push("user " + s.userId);
+    if (s.source) bits.push(s.source.replace("borrowed:", "session from "));
+    if (s.expiresAt) {
+      bits.push("valid until " + new Date(s.expiresAt).toLocaleString());
+    }
+    if (s.candidateCount) bits.push(s.candidateCount + " candidates stored");
+    document.getElementById("authMeta").textContent = bits.join(" · ");
+
+    const authBtn = document.getElementById("authBtn");
+    authBtn.style.display = s.authenticated ? "none" : "";
+  }
+
+  async function doScan() {
+    const btn = document.getElementById("scanBtn");
+    btn.disabled = true;
+    btn.textContent = "Scanning…";
+
+    try {
+      const res = await api("/scan", { method: "POST" });
+      if (res.error) { showError(res.error); return; }
+      await pollScan(res.jobId);
+    } catch (e) {
+      showError("Scan failed: " + e.message);
+    }
+    btn.disabled = false;
+    btn.textContent = "Scan Now";
+  }
+
+  // A full-universe scan takes ~90s, so poll the job rather than block.
+  async function pollScan(jobId) {
+    const started = Date.now();
+    setBanner("running", "Scanning 499 symbols…");
+
+    const tick = async () => {
+      let job;
+      try {
+        job = await api("/scan/" + jobId);
+      } catch (e) {
+        showError("Lost contact with the scan: " + e.message);
+        return;
+      }
+
+      if (job.state === "running") {
+        const secs = Math.round((Date.now() - started) / 1000);
+        setBanner("running", "Scanning 499 symbols… " + secs + "s elapsed");
+        setTimeout(tick, 2000);
+        return;
+      }
+
+      if (job.state === "error") {
+        setBanner("error", "Scan failed: " + job.error);
+        return;
+      }
+
+      const m = job.meta || {};
+      let text = "Scan complete — " + (m.candidateCount ?? 0) + " candidates from " +
+        (m.scanned ?? 0) + " symbols in " +
+        Math.round((new Date(job.finishedAt) - new Date(job.startedAt)) / 1000) + "s";
+      if (m.rateLimited || (m.scanned && m.scanned < 450)) {
+        text += " (partial — Kite rate limits history requests)";
+      }
+      setBanner("done", text);
+
+      await loadSaved();
+    };
+
+    tick();
+  }
+
+  function setBanner(state, text) {
+    const banner = document.getElementById("scanBanner");
+    banner.className = "scan-banner " + state;
+    banner.style.display = "flex";
+    document.getElementById("scanIcon").className = "scan-icon " + state;
+    document.getElementById("scanText").textContent = text;
+  }
+
+  function render(data) {
+    const tbody = document.getElementById("tbody");
+    const candidates = data.candidates || [];
+    const meta = data.meta || {};
+
+    document.getElementById("candidateCount").textContent = candidates.length;
+    document.getElementById("buyCount").textContent = candidates.filter(c => c.finalSignal === "BUY").length;
+    document.getElementById("sellCount").textContent = candidates.filter(c => c.finalSignal === "SELL").length;
+    document.getElementById("conflictCount").textContent = candidates.filter(c => c.finalSignal === "CONFLICT").length;
+    document.getElementById("lastScan").textContent = meta.scannedAt
+      ? new Date(meta.scannedAt).toLocaleTimeString()
+      : "-";
+    document.getElementById("coverage").textContent = meta.scanned ? meta.scanned + "/499" : "-";
+
+    if (meta.rateLimited || (meta.scanned && meta.scanned < 450)) {
+      showError(
+        "Partial scan: " + (meta.scanned || 0) + "/499 symbols loaded" +
+        (meta.failed ? ", " + meta.failed + " missed" : "") +
+        ". Kite rate-limits bulk history requests; rerun to fill the gaps."
+      );
+    }
+
+    if (!candidates.length) {
+      tbody.innerHTML = '<tr><td colspan="9" class="empty">No candidates matched this scan.</td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = candidates.map(c => {
+      const isConflict = c.finalSignal === "CONFLICT";
+      const signalClass = isConflict ? "signal-conflict" : "signal-" + c.finalSignal.toLowerCase();
+      const signalText = isConflict ? "CONFLICT" : c.finalSignal;
+      const confClass = "conf-" + c.confidence;
+      const upPct = pct(c.currentPrice, c.targetPrice);
+      const downPct = pct(c.currentPrice, c.stopLoss);
+      const engines = c.signals
+        .map(s => '<span class="' + s.signal.toLowerCase() +
+                  '" title="' + s.reason.replace(/"/g, "&quot;") + '">' +
+                  s.engine + ' <b>w' + (s.weight ?? 0).toFixed(1) + '</b></span>')
+        .join("");
+      const reasons = c.signals
+        .map(s => '<div class="reason">' + s.engine + ": " + s.reason + "</div>")
+        .join("");
+
+      const agree = c.agreeCount ?? 0;
+      const total = c.totalEngines ?? c.signals.length;
+      const agreeClass = "agree a" + (agree >= 3 ? 3 : agree === 2 ? 2 : 1);
+
+      // Surface the weighting when it decided the call, so a 1-vote BUY does not
+      // look identical to a 4-vote one.
+      const weightInfo = c.signals
+        .map(s => `${s.engine} ${s.signal} (w${(s.weight ?? 0).toFixed(1)})`)
+        .join(" vs ");
+      const agreeTitle = c.resolvedByWeight
+        ? weightInfo + " — weight decided this, votes were tied"
+        : `${agree} of ${total} engines back this direction`;
+
+      const main = `
+        <tr>
+          <td style="font-weight:600">${c.symbol}</td>
+          <td class="${signalClass}">${signalText}${c.resolvedByWeight ? ' <span class="wtag" title="Votes tied; higher-weight engine decided">w</span>' : ""}</td>
+          <td class="${agreeClass}" title="${agreeTitle}">${agree}/${total}</td>
+          <td>${fmt(c.currentPrice)}</td>
+          <td>${c.targetPrice ? fmt(c.targetPrice) + ' <span class="delta up">+' + upPct + '%</span>' : "-"}</td>
+          <td>${c.stopLoss ? fmt(c.stopLoss) + ' <span class="delta down">' + downPct + '%</span>' : "-"}</td>
+          <td>${c.durationDays ? c.durationDays + "d" : "-"}</td>
+          <td><span class="${confClass}">${c.confidence}</span></td>
+          <td class="engine-list">${engines}</td>
+        </tr>`;
+
+      const detail = isConflict
+        ? '<tr class="detail-row"><td colspan="9">' +
+            '<div>Buy ' + c.signals.filter(s => s.signal === "BUY").length +
+            " vs Sell " + c.signals.filter(s => s.signal === "SELL").length + " — engines disagree, treat as no-trade</div>" +
+            reasons +
+          "</td></tr>"
+        : "";
+
+      return main + detail;
+    }).join("");
+  }
+
+  function renderTrades(payload) {
+    const trades = payload.trades || [];
+    const s = payload.summary || {};
+    const body = document.getElementById("tradesBody");
+
+    document.getElementById("openCount").textContent = s.open ?? 0;
+    document.getElementById("targetCount").textContent = s.targetHit ?? 0;
+    document.getElementById("stopCount").textContent = s.stopHit ?? 0;
+    document.getElementById("expiredCount").textContent = s.expired ?? 0;
+    document.getElementById("winRate").textContent =
+      s.winRate == null ? "-" : Math.round(s.winRate) + "%";
+    document.getElementById("avgPnl").textContent =
+      s.avgPnlPct == null ? "-" : (s.avgPnlPct >= 0 ? "+" : "") + s.avgPnlPct.toFixed(1) + "%";
+
+    if (!trades.length) {
+      body.innerHTML = '<tr><td colspan="9" class="empty">No tracked trades yet</td></tr>';
+      return;
+    }
+
+    // Open trades first, then most recently closed.
+    const order = { tracking: 0, target_hit: 1, stop_hit: 2, expired: 3 };
+    const sorted = [...trades].sort(
+      (a, b) => (order[a.status] - order[b.status]) ||
+        new Date(b.entryAt) - new Date(a.entryAt)
+    );
+
+    const now = Date.now();
+    body.innerHTML = sorted.map(t => {
+      const pnl = t.pnlPct;
+      const pnlClass = pnl == null ? "" : pnl >= 0 ? "pnl pos" : "pnl neg";
+      const pnlText = pnl == null ? "-" : (pnl >= 0 ? "+" : "") + pnl.toFixed(2) + "%";
+      const daysOpen = Math.max(0, Math.round((now - new Date(t.entryAt)) / 86400000));
+      const dirClass = t.direction === "BUY" ? "signal-buy" : "signal-sell";
+
+      return `
+        <tr>
+          <td style="font-weight:600">${t.symbol}</td>
+          <td class="${dirClass}">${t.direction}</td>
+          <td>${fmt(t.entryPrice)}</td>
+          <td>${t.lastPrice == null ? "-" : fmt(t.lastPrice)}</td>
+          <td class="${pnlClass}">${pnlText}</td>
+          <td>${fmt(t.targetPrice)}</td>
+          <td>${fmt(t.stopLoss)}</td>
+          <td>${daysOpen}d / ${t.durationDays}d</td>
+          <td><span class="status ${t.status}">${t.status.replace("_", " ")}</span></td>
+        </tr>`;
+    }).join("");
+  }
+
+  async function refreshTrades() {
+    const btn = document.getElementById("refreshTrades");
+    btn.disabled = true;
+    btn.textContent = "Refreshing…";
+    try {
+      const res = await api("/trades/refresh", { method: "POST" });
+      if (res.error) { showError(res.error); return; }
+      renderTrades(res);
+    } catch (e) {
+      showError("Refresh failed: " + e.message);
+    }
+    btn.disabled = false;
+    btn.textContent = "Refresh prices";
+  }
+
+  async function loadSaved() {
+    try {
+      render(await api("/candidates"));
+      renderTrades(await api("/trades"));
+      renderAuth(await api("/status"));
+    } catch {}
+  }
+
+  loadSaved();
+  setInterval(loadSaved, 60000);
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "name": "swingbro",
+  "version": "1.0.0",
+  "description": "Swing candidate scanner for Nifty 500 using Kite Connect",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "build": "tsc",
+    "test": "node --import tsx --test src/engine/indicators.test.ts src/engine/signals.test.ts src/tracker/trades.test.ts"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "kiteconnect": "^1.1.4"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "tsx": "^4.16.2",
+    "typescript": "^5.5.4"
+  }
+}

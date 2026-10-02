@@ -1,0 +1,557 @@
+import { KiteTokens, kiteGet } from "../auth/kite.js";
+import { calculateAnchoredVwap, detectLiquiditySweep } from "./avwap.js";
+
+export interface Candle {
+  date: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface SignalResult {
+  engine: string;
+  signal: "BUY" | "SELL";
+  targetPrice: number;
+  stopLoss: number;
+  durationDays: number;
+  confidence: "high" | "medium" | "low";
+  reason: string;
+  /** How strongly this engine's vote counts against the others. */
+  weight: number;
+}
+
+export interface Candidate {
+  symbol: string;
+  signals: SignalResult[];
+  finalSignal: "BUY" | "SELL" | "CONFLICT" | "NONE";
+  /** True when a one-vote tie was settled by engine weighting, not by count. */
+  resolvedByWeight?: boolean;
+  targetPrice: number;
+  stopLoss: number;
+  durationDays: number;
+  currentPrice: number;
+  confidence: "high" | "medium" | "low";
+  /** Engines backing finalSignal. */
+  agreeCount: number;
+  /** Engines that fired at all (agreeing + opposing). */
+  totalEngines: number;
+  lastUpdated: string;
+}
+
+function toDateStr(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
+    d.getDate()
+  ).padStart(2, "0")}`;
+}
+
+export async function fetchCandles(
+  tokens: KiteTokens,
+  token: number,
+  days: number = 120,
+  retries: number = 0
+): Promise<Candle[] | null> {
+  const to = new Date();
+  const from = new Date();
+  from.setDate(from.getDate() - days);
+
+  const res = await kiteGet<{ candles: any[][] }>(
+    tokens,
+    `/instruments/historical/${token}/day`,
+    { from: toDateStr(from), to: toDateStr(to) },
+    { retries }
+  );
+
+  if (!res.ok) throw new Error(res.message || `HTTP ${res.status}`);
+
+  const candles: Candle[] = (res.data?.candles || []).map((c: any[]) => ({
+    date: new Date(c[0]).getTime(),
+    open: c[1],
+    high: c[2],
+    low: c[3],
+    close: c[4],
+    volume: c[5] ?? 0,
+  }));
+
+  // The live (in-progress) candle is not a settled bar; indicators built on it
+  // flip intraday, so drop it and work on completed sessions only.
+  const now = new Date();
+  const last = candles[candles.length - 1];
+  if (last && new Date(last.date).toDateString() === now.toDateString()) {
+    candles.pop();
+  }
+
+  return candles.length ? candles : null;
+}
+
+// Wilder's RSI: the first average is a simple mean over `period` changes, then
+// each subsequent change is smoothed with the recursive 1/period weighting.
+export function calculateRSI(candles: Candle[], period: number = 14): number {
+  if (candles.length < period + 1) return 50;
+
+  let avgGain = 0;
+  let avgLoss = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = candles[i].close - candles[i - 1].close;
+    if (diff > 0) avgGain += diff;
+    else avgLoss -= diff;
+  }
+  avgGain /= period;
+  avgLoss /= period;
+
+  for (let i = period + 1; i < candles.length; i++) {
+    const diff = candles[i].close - candles[i - 1].close;
+    const gain = diff > 0 ? diff : 0;
+    const loss = diff < 0 ? -diff : 0;
+    avgGain = (avgGain * (period - 1) + gain) / period;
+    avgLoss = (avgLoss * (period - 1) + loss) / period;
+  }
+
+  if (avgLoss === 0) return avgGain === 0 ? 50 : 100;
+  const rs = avgGain / avgLoss;
+  return 100 - 100 / (1 + rs);
+}
+
+// Exponential MA seeded with the SMA of the first `period` closes, which is the
+// standard construction. Seeding from candles[0] instead biases recent values.
+export function calculateEMA(candles: Candle[], period: number): number {
+  if (!candles.length) return 0;
+  if (candles.length < period) return candles[candles.length - 1].close;
+
+  const k = 2 / (period + 1);
+  let ema = candles.slice(0, period).reduce((s, c) => s + c.close, 0) / period;
+  for (let i = period; i < candles.length; i++) {
+    ema = (candles[i].close - ema) * k + ema;
+  }
+  return ema;
+}
+
+// EMA over a raw numeric series. Values before index `period - 1` are NaN.
+function emaSeries(values: number[], period: number): number[] {
+  const out = new Array<number>(values.length).fill(NaN);
+  if (values.length < period) return out;
+  const k = 2 / (period + 1);
+  let ema = values.slice(0, period).reduce((a, b) => a + b, 0) / period;
+  out[period - 1] = ema;
+  for (let i = period; i < values.length; i++) {
+    ema = (values[i] - ema) * k + ema;
+    out[i] = ema;
+  }
+  return out;
+}
+
+export function calculateATR(candles: Candle[], period: number = 14): number {
+  if (candles.length < period + 1) return 0;
+  let total = 0;
+  for (let i = candles.length - period; i < candles.length; i++) {
+    const tr = Math.max(
+      candles[i].high - candles[i].low,
+      Math.abs(candles[i].high - candles[i - 1].close),
+      Math.abs(candles[i].low - candles[i - 1].close)
+    );
+    total += tr;
+  }
+  return total / period;
+}
+
+export function calculateAvgVolume(
+  candles: Candle[],
+  period: number = 20
+): number {
+  if (candles.length < period) return 0;
+  const recent = candles.slice(-period);
+  return recent.reduce((s, c) => s + c.volume, 0) / period;
+}
+
+export function calculateSMA(candles: Candle[], period: number): number {
+  if (candles.length < period) return candles[candles.length - 1]?.close || 0;
+  const recent = candles.slice(-period);
+  return recent.reduce((s, c) => s + c.close, 0) / period;
+}
+
+export function calculateStdDev(candles: Candle[], period: number): number {
+  if (candles.length < period) return 0;
+  const mean = calculateSMA(candles, period);
+  const variance =
+    candles.slice(-period).reduce((s, c) => s + (c.close - mean) ** 2, 0) / period;
+  return Math.sqrt(variance);
+}
+
+// Real Bollinger Bands: SMA +/- 2 standard deviations of closing price.
+export function calculateBollinger(candles: Candle[], period: number = 20) {
+  const mid = calculateSMA(candles, period);
+  const sd = calculateStdDev(candles, period);
+  return { upper: mid + 2 * sd, mid, lower: mid - 2 * sd };
+}
+
+export interface MacdPoint {
+  macd: number;
+  signal: number;
+  histogram: number;
+}
+
+// MACD line = EMA(fast) - EMA(slow); signal line = EMA(signalPeriod) of the
+// MACD line. Computed once over the whole series (O(n)) rather than rebuilding
+// an EMA from scratch for every bar.
+export function calculateMACDSeries(
+  candles: Candle[],
+  fast = 12,
+  slow = 26,
+  signalPeriod = 9
+): MacdPoint[] {
+  const closes = candles.map((c) => c.close);
+  const fastEma = emaSeries(closes, fast);
+  const slowEma = emaSeries(closes, slow);
+
+  const macdLine: number[] = [];
+  for (let i = 0; i < closes.length; i++) {
+    if (!Number.isNaN(fastEma[i]) && !Number.isNaN(slowEma[i])) {
+      macdLine.push(fastEma[i] - slowEma[i]);
+    }
+  }
+
+  const signalLine = emaSeries(macdLine, signalPeriod);
+  const points: MacdPoint[] = [];
+  for (let i = 0; i < macdLine.length; i++) {
+    if (!Number.isNaN(signalLine[i])) {
+      points.push({
+        macd: macdLine[i],
+        signal: signalLine[i],
+        histogram: macdLine[i] - signalLine[i],
+      });
+    }
+  }
+  return points;
+}
+
+export function calculateMACD(candles: Candle[]): MacdPoint {
+  const points = calculateMACDSeries(candles);
+  return points.length ? points[points.length - 1] : { macd: 0, signal: 0, histogram: 0 };
+}
+
+// Expected hold time for a 1-10 day swing. Uses the stock's own realised daily
+// range (its volatility) to gauge how long a meaningful move typically takes:
+// low-volatility names grind, high-volatility names resolve fast.
+export function estimateDurationDays(candles: Candle[]): number {
+  if (candles.length < 20) return 3;
+  const window = candles.slice(-20);
+  const closes = window.map((c) => c.close);
+  const high = Math.max(...window.map((c) => c.high));
+  const low = Math.min(...window.map((c) => c.low));
+  const rangePct = ((high - low) / low) * 100;
+
+  // Per-bar movement as a share of the 20-day range.
+  const moves: number[] = [];
+  for (let i = 1; i < closes.length; i++) {
+    moves.push(Math.abs(closes[i] - closes[i - 1]) / (high - low || 1));
+  }
+  moves.sort((a, b) => a - b);
+  const typicalMove = moves[Math.floor(moves.length / 2)] || 0.02;
+
+  // Sessions to cover ~40% of the 20-day range, then widen a little for
+  // low-volatility names so the estimate lands inside the 1-10 day band.
+  const sessions = 0.4 / (typicalMove || 0.02);
+  const adjusted = sessions * (rangePct < 8 ? 1.35 : 1);
+
+  return Math.min(10, Math.max(2, Math.round(adjusted)));
+}
+
+export function detectSignal(candles: Candle[]): Candidate | null {
+  if (candles.length < 30) return null;
+
+  const current = candles[candles.length - 1];
+  const prev = candles[candles.length - 2];
+  const rsi = calculateRSI(candles);
+  const ema20 = calculateEMA(candles, 20);
+  const ema50 = calculateEMA(candles, 50);
+  const sma20 = calculateSMA(candles, 20);
+  const atr = calculateATR(candles);
+  const avgVol = calculateAvgVolume(candles);
+  const currentVol = current.volume;
+
+  const price = current.close;
+  const swingHigh = Math.max(...candles.slice(-10).map((c) => c.high));
+  const swingLow = Math.min(...candles.slice(-10).map((c) => c.low));
+  const range = swingHigh - swingLow;
+
+  const signals: SignalResult[] = [];
+
+  // Engine weights. Not all engines are equally reliable signals:
+  //   1.0 — structural, multi-factor engines that confirm with volume
+  //   0.8 — well-established standalone indicators
+  //   0.6 — narrow single-condition triggers
+  // Trend-following and mean-reversion engines are deliberately weighted the
+  // same, so neither wins by default when a stock is both stretched and trending.
+  const W = {
+    EMA_RSI_DIVERGENCE: 1.0,
+    LIQUIDITY_SWEEP: 1.0,
+    ANCHORED_VWAP: 0.8,
+    BB_BREAKOUT: 0.8,
+    MACD_CROSS: 0.7,
+    RSI_REVERSAL: 0.6,
+    VOLUME_MOMENTUM: 0.6,
+  };
+
+  // Engine 1: EMA Crossover + RSI Divergence
+  if (ema20 > ema50 && prev.close <= prev.open && rsi < 40 && currentVol > avgVol * 1.5) {
+    signals.push({
+      engine: "EMA_RSI_DIVERGENCE",
+      signal: "BUY",
+      targetPrice: Math.round((price + range * 1.5) * 100) / 100,
+      stopLoss: Math.round((swingLow - atr) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: rsi < 30 ? "high" : "medium",
+      weight: W.EMA_RSI_DIVERGENCE,
+      reason: `EMA(20/50) bullish crossover + RSI oversold (${Math.round(rsi)}), volume spike ${Math.round(currentVol / avgVol)}x`,
+    });
+  }
+
+  // Engine 2: RSI Overbought/Oversold Reversal
+  if (rsi < 25 && currentVol > avgVol * 1.3) {
+    signals.push({
+      engine: "RSI_REVERSAL",
+      signal: "BUY",
+      targetPrice: Math.round((price + range * 1.2) * 100) / 100,
+      stopLoss: Math.round((swingLow - atr * 0.5) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: rsi < 20 ? "high" : "medium",
+      weight: W.RSI_REVERSAL,
+      reason: `RSI extreme oversold (${Math.round(rsi)}), volume elevated`,
+    });
+  } else if (rsi > 75 && currentVol > avgVol * 1.3) {
+    signals.push({
+      engine: "RSI_REVERSAL",
+      signal: "SELL",
+      targetPrice: Math.round((price - range * 1.2) * 100) / 100,
+      stopLoss: Math.round((swingHigh + atr * 0.5) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: rsi > 80 ? "high" : "medium",
+      weight: W.RSI_REVERSAL,
+      reason: `RSI extreme overbought (${Math.round(rsi)}), volume elevated`,
+    });
+  }
+
+  // Engine 3: Bollinger Band Breakout (SMA 20 +/- 2 standard deviations)
+  const bb = calculateBollinger(candles, 20);
+  if (current.close > bb.upper && currentVol > avgVol * 1.5) {
+    signals.push({
+      engine: "BB_BREAKOUT",
+      signal: "BUY",
+      targetPrice: Math.round((current.close + range * 0.8) * 100) / 100,
+      stopLoss: Math.round((bb.mid - atr) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: "medium",
+      weight: W.BB_BREAKOUT,
+      reason: `Price broke above upper Bollinger Band (${bb.upper.toFixed(2)}), volume spike`,
+    });
+  } else if (current.close < bb.lower && currentVol > avgVol * 1.5) {
+    signals.push({
+      engine: "BB_BREAKOUT",
+      signal: "SELL",
+      targetPrice: Math.round((current.close - range * 0.8) * 100) / 100,
+      stopLoss: Math.round((bb.mid + atr) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: "medium",
+      weight: W.BB_BREAKOUT,
+      reason: `Price broke below lower Bollinger Band (${bb.lower.toFixed(2)}), volume spike`,
+    });
+  }
+
+  // Engine 4: MACD histogram cross (MACD line crossing its 9-period signal line)
+  const macdPoints = calculateMACDSeries(candles);
+  const macd = macdPoints[macdPoints.length - 1] ?? { histogram: 0 };
+  const prevMacd = macdPoints[macdPoints.length - 2] ?? { histogram: 0 };
+  const macdUp = macd.histogram > 0 && prevMacd.histogram <= 0;
+  const macdDown = macd.histogram < 0 && prevMacd.histogram >= 0;
+
+  if (macdUp && ema20 > ema50) {
+    signals.push({
+      engine: "MACD_CROSS",
+      signal: "BUY",
+      targetPrice: Math.round((price + range * 1.0) * 100) / 100,
+      stopLoss: Math.round((swingLow - atr * 0.8) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: "medium",
+      weight: W.MACD_CROSS,
+      reason: `MACD bullish cross, EMA(20/50) aligned, RSI ${Math.round(rsi)}`,
+    });
+  } else if (macdDown && ema20 < ema50) {
+    signals.push({
+      engine: "MACD_CROSS",
+      signal: "SELL",
+      targetPrice: Math.round((price - range * 1.0) * 100) / 100,
+      stopLoss: Math.round((swingHigh + atr * 0.8) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: "medium",
+      weight: W.MACD_CROSS,
+      reason: `MACD bearish cross, EMA(20/50) aligned, RSI ${Math.round(rsi)}`,
+    });
+  }
+
+  // Engine 5: Volume surge + momentum
+  if (currentVol > avgVol * 2.5 && price > sma20 && rsi > 50 && rsi < 65) {
+    signals.push({
+      engine: "VOLUME_MOMENTUM",
+      signal: "BUY",
+      targetPrice: Math.round((price + range * 0.7) * 100) / 100,
+      stopLoss: Math.round((sma20 - atr) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: "medium",
+      weight: W.VOLUME_MOMENTUM,
+      reason: `Massive volume surge (${Math.round(currentVol / avgVol)}x avg), price above SMA(20)`,
+    });
+  } else if (currentVol > avgVol * 2.5 && price < sma20 && rsi < 50 && rsi > 35) {
+    signals.push({
+      engine: "VOLUME_MOMENTUM",
+      signal: "SELL",
+      targetPrice: Math.round((price - range * 0.7) * 100) / 100,
+      stopLoss: Math.round((sma20 + atr) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: "medium",
+      weight: W.VOLUME_MOMENTUM,
+      reason: `Massive volume surge (${Math.round(currentVol / avgVol)}x avg), price below SMA(20)`,
+    });
+  }
+
+  // Engine 6: Anchored VWAP reclaim / rejection
+  // Price reclaiming the anchored VWAP of the last swing low is treated as
+  // demand returning; rejection from above is the mirror case.
+  const avwapLow = calculateAnchoredVwap(candles, "low");
+  const avwapHigh = calculateAnchoredVwap(candles, "high");
+
+  if (avwapLow && price > avwapLow.value && prev.close <= avwapLow.value && rsi < 65) {
+    signals.push({
+      engine: "ANCHORED_VWAP",
+      signal: "BUY",
+      targetPrice: Math.round((price + range * 1.2) * 100) / 100,
+      stopLoss: Math.round((avwapLow.value - atr * 0.5) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: avwapLow.barsFromAnchor <= 10 ? "high" : "medium",
+      weight: W.ANCHORED_VWAP,
+      reason: `Reclaimed swing-low anchored VWAP (${avwapLow.value.toFixed(2)}, ${avwapLow.barsFromAnchor} bars since anchor), RSI ${Math.round(rsi)}`,
+    });
+  } else if (avwapHigh && price < avwapHigh.value && prev.close >= avwapHigh.value && rsi > 35) {
+    signals.push({
+      engine: "ANCHORED_VWAP",
+      signal: "SELL",
+      targetPrice: Math.round((price - range * 1.2) * 100) / 100,
+      stopLoss: Math.round((avwapHigh.value + atr * 0.5) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: avwapHigh.barsFromAnchor <= 10 ? "high" : "medium",
+      weight: W.ANCHORED_VWAP,
+      reason: `Rejected from swing-high anchored VWAP (${avwapHigh.value.toFixed(2)}, ${avwapHigh.barsFromAnchor} bars since anchor), RSI ${Math.round(rsi)}`,
+    });
+  }
+
+  // Engine 7: Liquidity sweep
+  // A failed breakout through a recent extreme, ideally on expanding volume.
+  const sweep = detectLiquiditySweep(candles, 20);
+  if (sweep) {
+    // A swept LOW is a bullish invalidation (bears were caught);
+    // a swept HIGH is bearish.
+    const direction = sweep.side === "low" ? "BUY" : "SELL";
+    const strongVolume = sweep.volumeRatio > 1.2;
+    signals.push({
+      engine: "LIQUIDITY_SWEEP",
+      signal: direction,
+      targetPrice:
+        direction === "BUY"
+          ? Math.round((price + range * 1.3) * 100) / 100
+          : Math.round((price - range * 1.3) * 100) / 100,
+      stopLoss: Math.round((sweep.sweptLevel - atr * 0.5) * 100) / 100,
+      durationDays: estimateDurationDays(candles),
+      confidence: strongVolume ? "high" : "medium",
+      weight: W.LIQUIDITY_SWEEP,
+      reason: `Swept ${sweep.side} at ${sweep.sweptLevel.toFixed(2)} (${sweep.penetrationPct.toFixed(2)}% through) but closed back inside at ${sweep.close.toFixed(2)}; volume ${sweep.volumeRatio.toFixed(2)}x avg`,
+    });
+  }
+
+  // Every engine above has now had a chance to fire. Only if none did is there
+  // nothing to report. This guard must stay after ALL engines (including the
+  // AVWAP and liquidity-sweep engines below Engine 5), otherwise a stock that
+  // only trips those two is silently dropped.
+  if (signals.length === 0) return null;
+
+  // Resolve conflicts and determine final signal
+  const buyCount = signals.filter((s) => s.signal === "BUY").length;
+  const sellCount = signals.filter((s) => s.signal === "SELL").length;
+
+  let finalSignal: "BUY" | "SELL" | "CONFLICT" | "NONE";
+  let finalConfidence: "high" | "medium" | "low" = "low";
+  let finalTarget = 0;
+  let finalStopLoss = 0;
+  let finalDuration = 0;
+  let agreeCount = 0;
+  let resolvedByWeight = false;
+
+  const buySignals = signals.filter((s) => s.signal === "BUY");
+  const sellSignals = signals.filter((s) => s.signal === "SELL");
+
+  const buyWeight = buySignals.reduce((s, sig) => s + sig.weight, 0);
+  const sellWeight = sellSignals.reduce((s, sig) => s + sig.weight, 0);
+
+  // Weighted vote settles the direction. A vote count is no longer required to
+  // differ: a lone high-weight engine (e.g. LIQUIDITY_SWEEP at 1.0) outranks a
+  // lone low-weight one (e.g. RSI_REVERSAL at 0.6). CONFLICT is now reserved for
+  // a true dead heat, where equal weight still fails to separate the sides.
+  const tie = buySignals.length > 0 && sellSignals.length > 0 && buyWeight === sellWeight;
+
+  if (tie) {
+    finalSignal = "CONFLICT";
+    finalConfidence = "low";
+    finalTarget = 0;
+    finalStopLoss = 0;
+    finalDuration = 0;
+    agreeCount = buySignals.length;
+  } else {
+    const winner = buyWeight > sellWeight ? "BUY" : "SELL";
+    const winningSignals = winner === "BUY" ? buySignals : sellSignals;
+    const agreeing = winningSignals.length;
+    const dissenting = winner === "BUY" ? sellSignals.length : buySignals.length;
+
+    finalSignal = winner;
+    // Confidence reflects how much of the total weight backs the chosen side.
+    const totalWeight = buyWeight + sellWeight;
+    const backing = (winner === "BUY" ? buyWeight : sellWeight) / totalWeight;
+    finalConfidence =
+      agreeing >= 3 && backing >= 0.7 ? "high" : backing >= 0.6 ? "medium" : "low";
+
+    finalTarget =
+      Math.round(
+        (winningSignals.reduce((s, sig) => s + sig.targetPrice, 0) /
+          winningSignals.length) *
+          100
+      ) / 100;
+
+    // The protective stop is the tightest level any agreeing engine asked for:
+    // the widest cushion for a long, the narrowest for a short. Taking the
+    // extreme means one engine's tight invalidation is never diluted away by
+    // another's looser suggestion.
+    finalStopLoss =
+      winner === "BUY"
+        ? Math.round(Math.min(...winningSignals.map((s) => s.stopLoss)) * 100) / 100
+        : Math.round(Math.max(...winningSignals.map((s) => s.stopLoss)) * 100) / 100;
+
+    finalDuration = Math.round(
+      winningSignals.reduce((s, sig) => s + sig.durationDays, 0) / winningSignals.length
+    );
+    agreeCount = agreeing;
+    resolvedByWeight = dissenting > 0 && buyCount === sellCount;
+  }
+
+  return {
+    symbol: "", // Will be set by caller
+    signals,
+    finalSignal,
+    resolvedByWeight,
+    targetPrice: finalTarget,
+    stopLoss: finalStopLoss,
+    durationDays: finalDuration,
+    currentPrice: price,
+    confidence: finalConfidence,
+    agreeCount,
+    totalEngines: signals.length,
+    lastUpdated: new Date().toISOString(),
+  };
+}

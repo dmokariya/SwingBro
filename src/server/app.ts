@@ -1,0 +1,280 @@
+import { Router } from "express";
+import {
+  loadTokens,
+  saveTokens,
+  exchangeToken,
+  generateAuthUrl,
+  getApiKey,
+  isTokenLive,
+} from "../auth/kite.js";
+import { scanAll } from "../engine/data.js";
+import type { Candidate } from "../engine/signals.js";
+import { NIFTY_500 } from "../engine/nifty500.js";
+import { checkAuth, getAuthState } from "../auth/watcher.js";
+import {
+  loadTrades,
+  recordCandidates,
+  refreshPrices,
+  summarize,
+} from "../tracker/trades.js";
+import { dataFile, readJson, writeJson } from "../storage.js";
+
+const CANDIDATES_FILE = dataFile("candidates.json");
+const HISTORY_FILE = dataFile("history.json");
+const META_FILE = dataFile("scan-meta.json");
+
+// Derived from the bundled constituent list so the number can never drift from
+// the universe actually scanned.
+const UNIVERSE = NIFTY_500.length;
+
+export interface ScanMeta {
+  scannedAt: string;
+  scanned: number;
+  failed: number;
+  errors: string[];
+  rateLimited: boolean;
+  universe: number;
+  candidateCount?: number;
+  openTrades?: number;
+}
+
+export interface HistoryEntry {
+  scannedAt: string;
+  count: number;
+  scanned: number;
+  failed: number;
+  trigger: string;
+}
+
+export function saveCandidates(candidates: Candidate[]): void {
+  writeJson(CANDIDATES_FILE, candidates);
+}
+
+export function loadCandidates(): Candidate[] {
+  return readJson<Candidate[]>(CANDIDATES_FILE, []);
+}
+
+export function loadHistory(): HistoryEntry[] {
+  return readJson<HistoryEntry[]>(HISTORY_FILE, []);
+}
+
+export function saveScanMeta(meta: ScanMeta): void {
+  writeJson(META_FILE, meta);
+}
+
+export function loadScanMeta(): ScanMeta | null {
+  return readJson<ScanMeta | null>(META_FILE, null);
+}
+
+export function appendHistory(entry: HistoryEntry): void {
+  const history = loadHistory();
+  history.push(entry);
+  if (history.length > 500) history.shift();
+  writeJson(HISTORY_FILE, history);
+}
+
+let scanInFlight = false;
+export function isScanning() {
+  return scanInFlight;
+}
+
+export interface ScanJob {
+  id: string;
+  state: "running" | "done" | "error";
+  startedAt: string;
+  finishedAt: string | null;
+  trigger: string;
+  meta: ScanMeta | null;
+  error: string | null;
+}
+
+// Only the most recent job is addressable; older ids report the current state.
+let currentJob: ScanJob | null = null;
+
+function startScan(trigger: string): ScanJob {
+  const job: ScanJob = {
+    id: `scan-${Date.now()}`,
+    state: "running",
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    trigger,
+    meta: null,
+    error: null,
+  };
+  currentJob = job;
+  return job;
+}
+
+async function runScanJob(job: ScanJob) {
+  try {
+    const auth = await checkAuth();
+    if (!auth.authenticated) throw new Error(auth.message);
+
+    const tokens = loadTokens();
+    if (!tokens?.access_token) throw new Error("No token available.");
+
+    const { candidates, scanned, failed, errors, rateLimited } = await scanAll(tokens);
+    const scannedAt = new Date().toISOString();
+    const meta = { scannedAt, scanned, failed, errors, rateLimited, universe: UNIVERSE };
+
+    saveCandidates(candidates);
+    saveScanMeta(meta);
+    appendHistory({ scannedAt, count: candidates.length, scanned, failed, trigger: job.trigger });
+
+    const trades = recordCandidates(candidates);
+    const openTrades = trades.filter((t) => t.status === "tracking").length;
+
+    // Re-price open trades so the tracker reflects the latest bar. A failure here
+    // must not invalidate a scan that already succeeded.
+    try {
+      await refreshPrices(tokens);
+    } catch {
+      /* tracker stays at its last known prices */
+    }
+
+    job.meta = { ...meta, candidateCount: candidates.length, openTrades };
+    job.state = "done";
+    console.log(
+      `Scan complete (${job.trigger}): ${candidates.length} candidates from ${scanned}/${UNIVERSE} symbols, ${openTrades} open trades`
+    );
+  } catch (e) {
+    job.state = "error";
+    job.error = e instanceof Error ? e.message : "Scan failed";
+    console.error(`Scan failed (${job.trigger}):`, job.error);
+  } finally {
+    job.finishedAt = new Date().toISOString();
+    scanInFlight = false;
+  }
+}
+
+/**
+ * Single entry point shared by the manual route and the scheduler, so both
+ * paths get identical side effects (persist, log trades, re-price).
+ */
+export async function launchScan(trigger: string): Promise<ScanJob> {
+  if (scanInFlight && currentJob?.state === "running") {
+    return currentJob;
+  }
+  const job = startScan(trigger);
+  scanInFlight = true;
+  void runScanJob(job);
+  return job;
+}
+
+const router = Router();
+
+router.get("/candidates", (_req, res) => {
+  res.json({ candidates: loadCandidates(), meta: loadScanMeta() });
+});
+
+router.get("/history", (_req, res) => {
+  res.json({ history: loadHistory() });
+});
+
+// A full-universe scan takes ~90s, well past a comfortable request timeout, so
+// the job is detached and the client polls for completion.
+router.post("/scan", async (_req, res) => {
+  if (scanInFlight) {
+    return res.json({ error: "A scan is already running.", job: currentJob });
+  }
+
+  const auth = await checkAuth();
+  if (!auth.authenticated) {
+    return res.json({ error: auth.message });
+  }
+
+  const job = await launchScan("manual");
+  res.json({ jobId: job.id, state: job.state, startedAt: job.startedAt });
+});
+
+router.get("/scan/:id", (_req, res) => {
+  if (!currentJob) {
+    return res.json({ state: "idle" });
+  }
+  res.json({
+    jobId: currentJob.id,
+    state: currentJob.state,
+    startedAt: currentJob.startedAt,
+    finishedAt: currentJob.finishedAt,
+    trigger: currentJob.trigger,
+    meta: currentJob.meta,
+    error: currentJob.error,
+  });
+});
+
+router.get("/trades", (_req, res) => {
+  const trades = loadTrades();
+  res.json({ trades, summary: summarize(trades) });
+});
+
+router.post("/trades/refresh", async (_req, res) => {
+  const auth = await checkAuth();
+  if (!auth.authenticated) {
+    return res.json({ error: auth.message });
+  }
+  const tokens = loadTokens();
+  if (!tokens?.access_token) {
+    return res.json({ error: "No token available." });
+  }
+  try {
+    const { updated, failed } = await refreshPrices(tokens);
+    const trades = loadTrades();
+    res.json({ trades, summary: summarize(trades), updated, failed });
+  } catch (e) {
+    res.json({ error: e instanceof Error ? e.message : "Refresh failed" });
+  }
+});
+
+router.get("/auth/url", (_req, res) => {
+  if (!getApiKey()) {
+    return res.json({ error: "KITE_API_KEY missing from .env" });
+  }
+  res.json({ url: generateAuthUrl(), note: "Kite redirects to whatever URL is registered for this API key." });
+});
+
+router.post("/auth/adopt", async (_req, res) => {
+  await checkAuth();
+  const state = getAuthState();
+  res.json(state);
+});
+
+router.get("/auth/callback", async (req, res) => {
+  const { request_token, status } = req.query as Record<string, string>;
+  if (!request_token) return res.send("Missing request_token.");
+  if (status === "error") return res.send("Login failed. Try again.");
+
+  try {
+    const tokens = await exchangeToken(request_token);
+    saveTokens(tokens);
+    await checkAuth();
+    res.send(
+      `<html><body style="font-family:system-ui;background:#0a0a0f;color:#00d4aa;padding:40px">
+       <h2>Connected.</h2>
+       <p style="color:#888">You can close this tab.</p></body></html>`
+    );
+  } catch (e) {
+    const message = e instanceof Error ? e.message : "Login failed";
+    res.send(
+      `<html><body style="font-family:system-ui;padding:40px">
+      <h2 style="color:#ef4444">Failed: ${message}</h2></body></html>`
+    );
+  }
+});
+
+router.get("/status", async (_req, res) => {
+  const auth = await checkAuth();
+  const trades = loadTrades();
+  res.json({
+    ...auth,
+    apiKeyConfigured: !!getApiKey(),
+    tokenOnDisk: isTokenLive(loadTokens()),
+    scanning: scanInFlight,
+    scanState: currentJob?.state ?? "idle",
+    candidateCount: loadCandidates().length,
+    lastScan: loadScanMeta()?.scannedAt ?? null,
+    universe: UNIVERSE,
+    tradeSummary: summarize(trades),
+  });
+});
+
+export default router;
