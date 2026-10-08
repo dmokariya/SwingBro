@@ -17,6 +17,8 @@ import {
   getBacktestJob,
   loadBacktestReport,
 } from "../backtest/job.js";
+import type { WalkForwardResult, SweepRow } from "../backtest/research.js";
+import { buildBriefing } from "./briefing.js";
 import { checkAuth, getAuthState } from "../auth/watcher.js";
 import {
   loadTrades,
@@ -29,6 +31,8 @@ import { dataFile, readJson, writeJson } from "../storage.js";
 const CANDIDATES_FILE = dataFile("candidates.json");
 const HISTORY_FILE = dataFile("history.json");
 const META_FILE = dataFile("scan-meta.json");
+const SWEEP_FILE = dataFile("last-sweep.json");
+const WF_FILE = dataFile("last-walkforward.json");
 
 // Derived from the bundled constituent list so the number can never drift from
 // the universe actually scanned.
@@ -245,6 +249,39 @@ router.get("/backtest", (_req, res) => {
 router.post("/backtest", (req, res) => {
   const job = launchBacktest(req.body || {});
   res.json({ jobId: job.id, state: job.state, startedAt: job.startedAt });
+});
+
+// Saved research artefacts from the sweep / walk-forward CLI runs.
+router.get("/sweep", (_req, res) => {
+  res.json({ rows: readJson<SweepRow[]>(SWEEP_FILE, []) });
+});
+
+router.get("/walkforward", (_req, res) => {
+  res.json(readJson<WalkForwardResult | null>(WF_FILE, null));
+});
+
+// Plain-English briefing: what happened today and what to expect.
+router.get("/briefing", async (_req, res) => {
+  const auth = await checkAuth();
+  const trades = loadTrades();
+  res.json(
+    buildBriefing({
+      auth: {
+        authenticated: auth.authenticated,
+        message: auth.message,
+        source: auth.source,
+        userId: auth.userId,
+        expiresAt: auth.expiresAt,
+      },
+      scan: loadScanMeta(),
+      candidates: loadCandidates(),
+      trades,
+      summary: summarize(trades),
+      scorecard: buildScorecard(trades),
+      walkforward: readJson<WalkForwardResult | null>(WF_FILE, null),
+      report: loadBacktestReport(),
+    })
+  );
 });
 
 router.post("/trades/refresh", async (_req, res) => {

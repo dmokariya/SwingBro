@@ -77,6 +77,15 @@
   .status.target_hit { background:#00d4aa22; color:#00d4aa; }
   .status.stop_hit { background:#ef444422; color:#ef4444; }
   .status.expired { background:#6b728022; color:#9ca3af; }
+  .tabs { display:flex; gap:8px; margin-bottom:20px; border-bottom:1px solid #2a2a3e; }
+  .tab { background:transparent; color:#888; border:none; border-bottom:2px solid transparent; padding:10px 18px; cursor:pointer; font-size:14px; font-weight:600; border-radius:0; }
+  .tab:hover { color:#e0e0e0; background:transparent; }
+  .tab.active { color:#00d4aa; border-bottom-color:#00d4aa; }
+  .tab-panel { display:block; }
+  .brief-headline { background:#1a1a2e; border-left:3px solid #00d4aa; padding:16px 20px; border-radius:8px; font-size:16px; line-height:1.5; margin-bottom:20px; }
+  .brief-section { margin-bottom:20px; }
+  .brief-section h3 { font-size:13px; text-transform:uppercase; letter-spacing:0.6px; color:#00d4aa; margin-bottom:8px; }
+  .brief-section p { color:#c8c8d0; line-height:1.6; margin-bottom:6px; }
   @media (max-width: 768px) {
     table { font-size:13px; }
     th, td { padding:8px 10px; }
@@ -87,6 +96,12 @@
 <h1>SwingBro</h1>
 <p class="meta">Nifty 500 Swing Candidate Scanner</p>
 
+<nav class="tabs">
+  <button class="tab active" data-view="overview" onclick="showTab('overview')">Overview</button>
+  <button class="tab" data-view="today" onclick="showTab('today')">Today</button>
+</nav>
+
+<div id="view-overview" class="tab-panel">
 <div class="controls">
   <button id="scanBtn" onclick="doScan()">Scan Now</button>
   <button id="authBtn" class="btn-auth" onclick="handleAuth()">Log in to Kite</button>
@@ -228,6 +243,43 @@
     <tr><td colspan="8" class="empty">No backtest run yet</td></tr>
   </tbody>
 </table>
+
+<h2 class="section">Research
+  <span class="section-hint">saved walk-forward and sweep runs (regenerate with npm run backtest -- --walkforward)</span>
+</h2>
+
+<div class="meta" id="wfSummary">No walk-forward run saved yet.</div>
+<table style="margin-bottom:16px">
+  <thead>
+    <tr>
+      <th>Config</th><th>Shape</th><th>IS n</th><th>IS expR</th>
+      <th>OOS n</th><th>OOS win%</th><th>OOS expR</th><th>Trust</th>
+    </tr>
+  </thead>
+  <tbody id="wfRows">
+    <tr><td colspan="8" class="empty">No walk-forward run yet</td></tr>
+  </tbody>
+</table>
+
+<div class="meta">Sweep (ranked by expectancy)</div>
+<table>
+  <thead>
+    <tr>
+      <th>Config</th><th>Stop</th><th>Target</th><th>TopN</th>
+      <th>Trades</th><th>Win%</th><th>Avg P&amp;L</th><th>Exp R</th><th>Total R</th>
+    </tr>
+  </thead>
+  <tbody id="sweepRows">
+    <tr><td colspan="9" class="empty">No sweep run yet</td></tr>
+  </tbody>
+</table>
+
+</div><!-- /view-overview -->
+
+<div id="view-today" class="tab-panel" style="display:none">
+  <div class="brief-headline" id="briefHeadline">Loading today's briefing…</div>
+  <div id="briefSections"></div>
+</div>
 
 <script>
   const API = "/api";
@@ -620,6 +672,82 @@
     try { renderScorecard(await api("/scorecard")); } catch {}
   }
 
+  function signed(n, unit) {
+    if (n == null) return "-";
+    return (n >= 0 ? "+" : "") + Number(n).toFixed(2) + (unit || "");
+  }
+  function pctOrDash(n) {
+    if (n == null) return "-";
+    return (n >= 0 ? "+" : "") + Number(n).toFixed(2) + "%";
+  }
+
+  function showTab(view) {
+    document.getElementById("view-overview").style.display = view === "overview" ? "block" : "none";
+    document.getElementById("view-today").style.display = view === "today" ? "block" : "none";
+    document.querySelectorAll(".tab").forEach(t =>
+      t.classList.toggle("active", t.dataset.view === view));
+    if (view === "today") loadBriefing();
+  }
+
+  function renderBriefing(b) {
+    document.getElementById("briefHeadline").textContent = b.headline || "";
+    document.getElementById("briefSections").innerHTML = (b.sections || []).map(s =>
+      `<div class="brief-section"><h3>${s.title}</h3>` +
+      s.lines.map(l => `<p>${l}</p>`).join("") + "</div>"
+    ).join("");
+  }
+
+  async function loadBriefing() {
+    try { renderBriefing(await api("/briefing")); } catch {}
+  }
+
+  function renderResearch(sweepPayload, wf) {
+    const sweep = (sweepPayload && sweepPayload.rows) || [];
+    document.getElementById("sweepRows").innerHTML = sweep.length
+      ? sweep.slice(0, 40).map(r =>
+          `<tr>
+            <td style="font-weight:600">${r.config.name}</td>
+            <td>${r.config.stopMultiple}x</td>
+            <td>${r.config.targetMultiple}x</td>
+            <td>${r.config.topNPerDay}</td>
+            <td>${r.trades}</td>
+            <td>${r.winRate == null ? "-" : Math.round(r.winRate) + "%"}</td>
+            <td class="${r.avgPnlPct >= 0 ? "pnl pos" : "pnl neg"}">${pctOrDash(r.avgPnlPct)}</td>
+            <td>${signed(r.expectancyR, "R")}</td>
+            <td>${signed(r.totalR, "R")}</td>
+          </tr>`).join("")
+      : '<tr><td colspan="9" class="empty">No sweep run saved yet</td></tr>';
+
+    const summary = document.getElementById("wfSummary");
+    const body = document.getElementById("wfRows");
+    if (!wf || !wf.rows) {
+      summary.textContent = "No walk-forward run saved yet.";
+      body.innerHTML = '<tr><td colspan="8" class="empty">No walk-forward run yet</td></tr>';
+      return;
+    }
+    const trusted = wf.rows.filter(r => r.trusted);
+    summary.innerHTML =
+      `Split ${wf.splitDate.slice(0, 10)} · selected <b>${wf.selectedConfig.name}</b> · ` +
+      (trusted.length
+        ? `<span class="signal-buy">${trusted.length} config(s) positive IS &amp; OOS</span>`
+        : "nothing positive out-of-sample");
+    body.innerHTML = wf.rows.slice(0, 40).map(r =>
+      `<tr>
+        <td style="font-weight:600">${r.config.name}</td>
+        <td class="engine-list">${r.label}</td>
+        <td>${r.isTrades}</td>
+        <td>${signed(r.isExpectancyR, "R")}</td>
+        <td>${r.oosTrades}</td>
+        <td>${r.oosWinRate == null ? "-" : Math.round(r.oosWinRate) + "%"}</td>
+        <td class="${r.oosExpectancyR >= 0 ? "pnl pos" : "pnl neg"}">${signed(r.oosExpectancyR, "R")}</td>
+        <td>${r.trusted ? '<span class="signal-buy">yes</span>' : "-"}</td>
+      </tr>`).join("");
+  }
+
+  async function loadResearch() {
+    try { renderResearch(await api("/sweep"), await api("/walkforward")); } catch {}
+  }
+
   async function loadSaved() {
     try {
       render(await api("/candidates"));
@@ -627,6 +755,10 @@
       renderAuth(await api("/status"));
       await loadScorecard();
       renderBacktest(await api("/backtest"));
+      await loadResearch();
+      if (document.getElementById("view-today").style.display !== "none") {
+        await loadBriefing();
+      }
     } catch {}
   }
 

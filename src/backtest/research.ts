@@ -43,11 +43,20 @@ export function sweep(
 
 export interface WalkForwardRow {
   config: StrategyConfig;
+  label: string;
   isTrades: number;
   isExpectancyR: number | null;
   oosTrades: number;
   oosExpectancyR: number | null;
   oosWinRate: number | null;
+  /** Positive expectancy in-sample AND out-of-sample with enough trades each. */
+  trusted: boolean;
+}
+
+/** Human label for a config: engine count plus the shape axes. */
+export function describeConfig(config: StrategyConfig): string {
+  const on = Object.values(config.engines).filter((w) => w > 0).length;
+  return `${on}eng  s${config.stopMultiple} t${config.targetMultiple} n${config.topNPerDay}`;
 }
 
 export interface WalkForwardResult {
@@ -84,13 +93,20 @@ export function walkForward(
     const oosT = r.trades.filter((t) => t.entryDate > split);
     const isB = computeBucket("all", isT.map(toTracked));
     const oosB = computeBucket("all", oosT.map(toTracked));
+    const trusted =
+      isT.length >= minIsTrades &&
+      oosT.length >= minIsTrades &&
+      (isB.expectancyR ?? -Infinity) > 0 &&
+      (oosB.expectancyR ?? -Infinity) > 0;
     return {
       config: r.config,
+      label: describeConfig(r.config),
       isTrades: isT.length,
       isExpectancyR: isB.expectancyR,
       oosTrades: oosT.length,
       oosExpectancyR: oosB.expectancyR,
       oosWinRate: oosB.winRate,
+      trusted,
     };
   });
 

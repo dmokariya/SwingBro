@@ -4,6 +4,7 @@ import { loadTokens } from "../auth/kite.js";
 import { refreshFromSibling } from "../auth/sibling.js";
 import { dataFile, writeJson } from "../storage.js";
 import { loadStrategyConfig, type Grid, type StrategyConfig } from "../strategy/config.js";
+import type { EngineWeights } from "../engine/signals.js";
 import { loadDailyHistory } from "./fetch.js";
 import { runConfigs } from "./engine.js";
 import type { EntryOptions } from "./simulate.js";
@@ -18,12 +19,22 @@ import { formatReport, formatSweep, formatWalkForward } from "./report.js";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// Default grid for sweep / walk-forward: a coarse, readable set of axes that
-// spans the decisions most likely to move expectancy.
+// Engine variants to test: the full book, the book minus the engines that
+// scored negative in early attribution, and the two structural engines alone.
+const ENGINE_VARIANTS: EngineWeights[] = [
+  {},
+  { ANCHORED_VWAP: 0, RSI_REVERSAL: 0, BB_BREAKOUT: 0 },
+  { ANCHORED_VWAP: 0, RSI_REVERSAL: 0, BB_BREAKOUT: 0, MACD_CROSS: 0 },
+];
+
+// Default grid for sweep / walk-forward. Kept coarse but spanning the axes that
+// move expectancy most: which engines, how wide the stop, how far the target,
+// and how selective per day.
 const DEFAULT_GRID: Grid = {
-  stopMultiple: [0.75, 1, 1.5],
-  targetMultiple: [1, 2, 3],
-  topNPerDay: [0, 3],
+  engines: ENGINE_VARIANTS,
+  stopMultiple: [1, 1.5, 2],
+  targetMultiple: [1, 1.5, 2],
+  topNPerDay: [0, 5],
 };
 
 function arg(name: string): string | undefined {

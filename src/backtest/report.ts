@@ -104,11 +104,13 @@ export function formatSweep(rows: SweepRow[]): string {
 export function formatWalkForward(result: WalkForwardResult): string {
   const header = [
     "config".padEnd(12),
+    "shape".padEnd(20),
     "IS n".padStart(6),
     "IS expR".padStart(9),
     "OOS n".padStart(6),
     "OOS win%".padStart(9),
     "OOS expR".padStart(9),
+    "trust".padStart(6),
   ].join("");
 
   const lines = result.rows.map((row) => {
@@ -117,18 +119,35 @@ export function formatWalkForward(result: WalkForwardResult): string {
     return (
       [
         row.config.name.padEnd(12),
+        row.label.padEnd(20),
         String(row.isTrades).padStart(6),
         r(row.isExpectancyR).padStart(9),
         String(row.oosTrades).padStart(6),
         wr.padStart(9),
         r(row.oosExpectancyR).padStart(9),
+        (row.trusted ? "yes" : "-").padStart(6),
       ].join("") + mark
     );
   });
+
+  const trusted = result.rows.filter((row) => row.trusted);
+  const summary = trusted.length
+    ? [
+        "",
+        `TRUSTED (positive in-sample AND out-of-sample, >=${result.minIsTrades} trades each):`,
+        ...trusted.map(
+          (row) =>
+            `  ${row.config.name} (${row.label})  IS ${r(row.isExpectancyR)}  OOS ${r(
+              row.oosExpectancyR
+            )}`
+        ),
+      ]
+    : ["", "TRUSTED: none — nothing survived out-of-sample."];
 
   return [
     `WALK-FORWARD  split=${result.splitDate.slice(0, 10)}  minIStrades=${result.minIsTrades}`,
     header,
     ...lines,
+    ...summary,
   ].join("\n");
 }
