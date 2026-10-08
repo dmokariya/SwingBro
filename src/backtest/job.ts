@@ -1,6 +1,7 @@
 import { NIFTY_500 } from "../engine/nifty500.js";
 import { loadTokens } from "../auth/kite.js";
 import { dataFile, readJson, writeJson } from "../storage.js";
+import { loadStrategyConfig } from "../strategy/config.js";
 import { loadDailyHistory } from "./fetch.js";
 import { runBacktest, type BacktestReport, type BacktestInstrument } from "./run.js";
 
@@ -87,11 +88,17 @@ async function run(
       return loadDailyHistory(tokens, token, from, to);
     };
 
+    const config = loadStrategyConfig();
+    config.name = `web:${entry}`;
+    if (process.env.BREAKEVEN_AT_R) {
+      config.breakevenAtR = Number(process.env.BREAKEVEN_AT_R) || 0;
+    }
+
     const report = await runBacktest({
       instruments,
       load,
+      config,
       entry,
-      breakevenAtR: Number(process.env.BREAKEVEN_AT_R) || 0,
       onProgress: (done, total, symbol) => {
         job.progress = { done, total, symbol };
       },

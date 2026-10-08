@@ -2,14 +2,14 @@ import { KiteTokens, KiteRateLimitError, RATE_LIMITED } from "../auth/kite.js";
 import { fetchCandles, detectSignal, Candle, Candidate } from "./signals.js";
 import { NIFTY_500 } from "./nifty500.js";
 import { computeContext, symbolStats, MarketContext } from "./context.js";
+import { applyMultiples, loadStrategyConfig } from "../strategy/config.js";
+import { scoreCandidate } from "../strategy/score.js";
 
 // Filters and sizing. All overridable from .env; defaults are deliberately
 // conservative for a ₹1L risk capital base.
 const MIN_TURNOVER = Number(process.env.MIN_TURNOVER) || 2e7; // ₹2 crore avg daily
 const CAPITAL = Number(process.env.CAPITAL) || 100_000;
 const RISK_PER_TRADE_PCT = Number(process.env.RISK_PER_TRADE_PCT) || 1;
-// Suppress fresh BUY signals when breadth has broadly broken down.
-const REGIME_GATE = (process.env.REGIME_GATE || "on") !== "off";
 const SPARK_BARS = 30;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -60,6 +60,14 @@ export interface ScanResult {
 export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
   nextSlot = 0;
   resetPace();
+
+  // The active strategy drives the scan: engine weights, stop/target
+  // multipliers, score floor and per-scan top-N. Defaults reproduce the
+  // baseline behaviour, so an absent strategy.json changes nothing.
+  const config = loadStrategyConfig();
+  const minTurnover = process.env.MIN_TURNOVER ? MIN_TURNOVER : config.minTurnover;
+  const regimeGate =
+    process.env.REGIME_GATE !== undefined ? process.env.REGIME_GATE !== "off" : config.regimeGate;
 
   let pending = [...NIFTY_500];
   const candlesBySymbol = new Map<string, Candle[]>();
@@ -119,24 +127,21 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
   for (const inst of NIFTY_500) {
     const candles = candlesBySymbol.get(inst.symbol);
     if (!candles) continue;
-    const raw = detectSignal(candles);
+    const raw = detectSignal(candles, config.engines);
     if (!raw) continue;
 
     const s = statsBySymbol.get(inst.symbol);
 
     // Liquidity floor: a signal on an untradeable name is not actionable.
-    if (s && s.turnover < MIN_TURNOVER) {
+    if (s && s.turnover < minTurnover) {
       liquidityFiltered++;
       continue;
     }
 
-    const riskPerShare =
-      raw.finalSignal === "BUY"
-        ? raw.currentPrice - raw.stopLoss
-        : raw.stopLoss - raw.currentPrice;
-
+    const adjusted = applyMultiples(raw, config);
     const candidate: Candidate = {
       ...raw,
+      ...adjusted,
       symbol: inst.symbol,
       regime: context.regime,
       breadth: context.breadth ?? undefined,
@@ -145,14 +150,24 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
           ? round2(s.return20 - context.medianReturn20)
           : undefined,
       turnover: s ? Math.round(s.turnover) : undefined,
-      riskPerShare: riskPerShare > 0 ? round2(riskPerShare) : undefined,
-      positionSize: riskPerShare > 0 ? Math.floor(riskBudget / riskPerShare) : undefined,
       spark: candles.slice(-SPARK_BARS).map((c) => round2(c.close)),
     };
 
+    const riskPerShare =
+      candidate.finalSignal === "BUY"
+        ? candidate.currentPrice - candidate.stopLoss
+        : candidate.stopLoss - candidate.currentPrice;
+    candidate.riskPerShare = riskPerShare > 0 ? round2(riskPerShare) : undefined;
+    candidate.positionSize =
+      riskPerShare > 0 ? Math.floor(riskBudget / riskPerShare) : undefined;
+
+    const score = scoreCandidate(candidate, config);
+    if (score < config.minScore) continue;
+    candidate.score = round2(score);
+
     // Regime gate: don't originate long breakouts while the market is broadly
     // broken. Shorts are left alone (the book is long-biased).
-    if (REGIME_GATE && context.regime === "risk-off" && candidate.finalSignal === "BUY") {
+    if (regimeGate && context.regime === "risk-off" && candidate.finalSignal === "BUY") {
       gated++;
       continue;
     }
@@ -160,12 +175,25 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
     candidates.push(candidate);
   }
 
-  const confOrder: Record<string, number> = { high: 3, medium: 2, low: 1 };
-  candidates.sort((a, b) => {
-    if (a.finalSignal === "CONFLICT" && b.finalSignal !== "CONFLICT") return -1;
-    if (b.finalSignal === "CONFLICT" && a.finalSignal !== "CONFLICT") return 1;
-    return confOrder[b.confidence] - confOrder[a.confidence];
-  });
+  // Selectivity: keep only the day's best N by score when the strategy asks.
+  let selected = candidates;
+  if (config.topNPerDay > 0) {
+    selected = [...candidates]
+      .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+      .slice(0, config.topNPerDay);
+  }
+
+  if (config.minScore > 0 || config.topNPerDay > 0) {
+    selected.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
+    candidates.splice(0, candidates.length, ...selected);
+  } else {
+    const confOrder: Record<string, number> = { high: 3, medium: 2, low: 1 };
+    candidates.sort((a, b) => {
+      if (a.finalSignal === "CONFLICT" && b.finalSignal !== "CONFLICT") return -1;
+      if (b.finalSignal === "CONFLICT" && a.finalSignal !== "CONFLICT") return 1;
+      return confOrder[b.confidence] - confOrder[a.confidence];
+    });
+  }
 
   return {
     candidates,

@@ -1,5 +1,6 @@
 import type { Bucket } from "../analytics/scorecard.js";
 import type { BacktestReport } from "./run.js";
+import type { SweepRow, WalkForwardResult } from "./research.js";
 
 function pct(n: number | null): string {
   return n === null ? "  n/a" : `${n >= 0 ? "+" : ""}${n.toFixed(2)}%`;
@@ -38,10 +39,12 @@ function table(title: string, buckets: Bucket[]): string {
 }
 
 export function formatReport(report: BacktestReport): string {
+  const cfg = report.config;
   const lines = [
     `Backtest ${report.generatedAt}`,
-    `entry=${report.entry}  warmup=${report.warmup}  breakevenAtR=${report.breakevenAtR}  ` +
-      `symbols=${report.symbols}  failed=${report.failed}  trades=${report.trades}`,
+    `config=${cfg.name}  entry=${report.entry}  stop=${cfg.stopMultiple}x  target=${cfg.targetMultiple}x  ` +
+      `topN=${cfg.topNPerDay}  minScore=${cfg.minScore}  breakeven=${cfg.breakevenAtR}R`,
+    `symbols=${report.symbols}  failed=${report.failed}  trades=${report.trades}`,
     "",
     table("OVERALL", [report.scorecard.overall]),
     "",
@@ -64,4 +67,68 @@ export function formatReport(report: BacktestReport): string {
   }
 
   return lines.join("\n");
+}
+
+const SWEEP_HEADER = [
+  "config".padEnd(12),
+  "stop".padStart(5),
+  "tgt".padStart(4),
+  "topN".padStart(5),
+  "trades".padStart(7),
+  "win%".padStart(6),
+  "avgPnl".padStart(9),
+  "expR".padStart(9),
+  "totR".padStart(9),
+].join("");
+
+function sweepRow(rw: SweepRow): string {
+  const c = rw.config;
+  const wr = rw.winRate == null ? " n/a" : `${rw.winRate.toFixed(0)}%`;
+  return [
+    c.name.padEnd(12),
+    String(c.stopMultiple).padStart(5),
+    String(c.targetMultiple).padStart(4),
+    String(c.topNPerDay).padStart(5),
+    String(rw.trades).padStart(7),
+    wr.padStart(6),
+    pct(rw.avgPnlPct).padStart(9),
+    r(rw.expectancyR).padStart(9),
+    r(rw.totalR).padStart(9),
+  ].join("");
+}
+
+export function formatSweep(rows: SweepRow[]): string {
+  return `SWEEP (ranked by expectancy)\n${SWEEP_HEADER}\n${rows.map(sweepRow).join("\n")}`;
+}
+
+export function formatWalkForward(result: WalkForwardResult): string {
+  const header = [
+    "config".padEnd(12),
+    "IS n".padStart(6),
+    "IS expR".padStart(9),
+    "OOS n".padStart(6),
+    "OOS win%".padStart(9),
+    "OOS expR".padStart(9),
+  ].join("");
+
+  const lines = result.rows.map((row) => {
+    const mark = row.config.name === result.selectedConfig.name ? "  <== selected" : "";
+    const wr = row.oosWinRate == null ? " n/a" : `${row.oosWinRate.toFixed(0)}%`;
+    return (
+      [
+        row.config.name.padEnd(12),
+        String(row.isTrades).padStart(6),
+        r(row.isExpectancyR).padStart(9),
+        String(row.oosTrades).padStart(6),
+        wr.padStart(9),
+        r(row.oosExpectancyR).padStart(9),
+      ].join("") + mark
+    );
+  });
+
+  return [
+    `WALK-FORWARD  split=${result.splitDate.slice(0, 10)}  minIStrades=${result.minIsTrades}`,
+    header,
+    ...lines,
+  ].join("\n");
 }

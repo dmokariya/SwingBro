@@ -56,6 +56,8 @@ export interface Candidate {
   spark?: number[];
   /** True when this candidate is new versus the previous scan. */
   isNew?: boolean;
+  /** Composite ranking score from the active strategy. */
+  score?: number;
 }
 
 function toDateStr(d: Date): string {
@@ -275,7 +277,26 @@ export function estimateDurationDays(candles: Candle[]): number {
   return Math.min(10, Math.max(2, Math.round(adjusted)));
 }
 
-export function detectSignal(candles: Candle[]): Candidate | null {
+// Baseline engine weights. Not all engines are equally reliable:
+//   1.0 — structural, multi-factor engines that confirm with volume
+//   0.8 — well-established standalone indicators
+//   0.6 — narrow single-condition triggers
+export const ENGINE_WEIGHTS = {
+  EMA_RSI_DIVERGENCE: 1.0,
+  LIQUIDITY_SWEEP: 1.0,
+  ANCHORED_VWAP: 0.8,
+  BB_BREAKOUT: 0.8,
+  MACD_CROSS: 0.7,
+  RSI_REVERSAL: 0.6,
+  VOLUME_MOMENTUM: 0.6,
+} as const;
+
+export type EngineName = keyof typeof ENGINE_WEIGHTS;
+
+/** Per-engine weight overrides. A weight of 0 disables the engine entirely. */
+export type EngineWeights = Partial<Record<EngineName, number>>;
+
+export function detectSignal(candles: Candle[], weights?: EngineWeights): Candidate | null {
   if (candles.length < 30) return null;
 
   const current = candles[candles.length - 1];
@@ -295,24 +316,13 @@ export function detectSignal(candles: Candle[]): Candidate | null {
 
   const signals: SignalResult[] = [];
 
-  // Engine weights. Not all engines are equally reliable signals:
-  //   1.0 — structural, multi-factor engines that confirm with volume
-  //   0.8 — well-established standalone indicators
-  //   0.6 — narrow single-condition triggers
-  // Trend-following and mean-reversion engines are deliberately weighted the
-  // same, so neither wins by default when a stock is both stretched and trending.
-  const W = {
-    EMA_RSI_DIVERGENCE: 1.0,
-    LIQUIDITY_SWEEP: 1.0,
-    ANCHORED_VWAP: 0.8,
-    BB_BREAKOUT: 0.8,
-    MACD_CROSS: 0.7,
-    RSI_REVERSAL: 0.6,
-    VOLUME_MOMENTUM: 0.6,
-  };
+  // Effective weight for each engine: an override if supplied, otherwise the
+  // baseline. A weight of 0 both silences the engine and skips its computation.
+  const weightOf = (name: EngineName) => weights?.[name] ?? ENGINE_WEIGHTS[name];
+  const enabled = (name: EngineName) => weightOf(name) > 0;
 
   // Engine 1: EMA Crossover + RSI Divergence
-  if (ema20 > ema50 && prev.close <= prev.open && rsi < 40 && currentVol > avgVol * 1.5) {
+  if (enabled("EMA_RSI_DIVERGENCE") && ema20 > ema50 && prev.close <= prev.open && rsi < 40 && currentVol > avgVol * 1.5) {
     signals.push({
       engine: "EMA_RSI_DIVERGENCE",
       signal: "BUY",
@@ -320,13 +330,13 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((swingLow - atr) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: rsi < 30 ? "high" : "medium",
-      weight: W.EMA_RSI_DIVERGENCE,
+      weight: weightOf("EMA_RSI_DIVERGENCE"),
       reason: `EMA(20/50) bullish crossover + RSI oversold (${Math.round(rsi)}), volume spike ${Math.round(currentVol / avgVol)}x`,
     });
   }
 
   // Engine 2: RSI Overbought/Oversold Reversal
-  if (rsi < 25 && currentVol > avgVol * 1.3) {
+  if (enabled("RSI_REVERSAL") && rsi < 25 && currentVol > avgVol * 1.3) {
     signals.push({
       engine: "RSI_REVERSAL",
       signal: "BUY",
@@ -334,10 +344,10 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((swingLow - atr * 0.5) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: rsi < 20 ? "high" : "medium",
-      weight: W.RSI_REVERSAL,
+      weight: weightOf("RSI_REVERSAL"),
       reason: `RSI extreme oversold (${Math.round(rsi)}), volume elevated`,
     });
-  } else if (rsi > 75 && currentVol > avgVol * 1.3) {
+  } else if (enabled("RSI_REVERSAL") && rsi > 75 && currentVol > avgVol * 1.3) {
     signals.push({
       engine: "RSI_REVERSAL",
       signal: "SELL",
@@ -345,14 +355,14 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((swingHigh + atr * 0.5) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: rsi > 80 ? "high" : "medium",
-      weight: W.RSI_REVERSAL,
+      weight: weightOf("RSI_REVERSAL"),
       reason: `RSI extreme overbought (${Math.round(rsi)}), volume elevated`,
     });
   }
 
   // Engine 3: Bollinger Band Breakout (SMA 20 +/- 2 standard deviations)
   const bb = calculateBollinger(candles, 20);
-  if (current.close > bb.upper && currentVol > avgVol * 1.5) {
+  if (enabled("BB_BREAKOUT") && current.close > bb.upper && currentVol > avgVol * 1.5) {
     signals.push({
       engine: "BB_BREAKOUT",
       signal: "BUY",
@@ -360,10 +370,10 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((bb.mid - atr) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: "medium",
-      weight: W.BB_BREAKOUT,
+      weight: weightOf("BB_BREAKOUT"),
       reason: `Price broke above upper Bollinger Band (${bb.upper.toFixed(2)}), volume spike`,
     });
-  } else if (current.close < bb.lower && currentVol > avgVol * 1.5) {
+  } else if (enabled("BB_BREAKOUT") && current.close < bb.lower && currentVol > avgVol * 1.5) {
     signals.push({
       engine: "BB_BREAKOUT",
       signal: "SELL",
@@ -371,7 +381,7 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((bb.mid + atr) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: "medium",
-      weight: W.BB_BREAKOUT,
+      weight: weightOf("BB_BREAKOUT"),
       reason: `Price broke below lower Bollinger Band (${bb.lower.toFixed(2)}), volume spike`,
     });
   }
@@ -383,7 +393,7 @@ export function detectSignal(candles: Candle[]): Candidate | null {
   const macdUp = macd.histogram > 0 && prevMacd.histogram <= 0;
   const macdDown = macd.histogram < 0 && prevMacd.histogram >= 0;
 
-  if (macdUp && ema20 > ema50) {
+  if (enabled("MACD_CROSS") && macdUp && ema20 > ema50) {
     signals.push({
       engine: "MACD_CROSS",
       signal: "BUY",
@@ -391,10 +401,10 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((swingLow - atr * 0.8) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: "medium",
-      weight: W.MACD_CROSS,
+      weight: weightOf("MACD_CROSS"),
       reason: `MACD bullish cross, EMA(20/50) aligned, RSI ${Math.round(rsi)}`,
     });
-  } else if (macdDown && ema20 < ema50) {
+  } else if (enabled("MACD_CROSS") && macdDown && ema20 < ema50) {
     signals.push({
       engine: "MACD_CROSS",
       signal: "SELL",
@@ -402,13 +412,13 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((swingHigh + atr * 0.8) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: "medium",
-      weight: W.MACD_CROSS,
+      weight: weightOf("MACD_CROSS"),
       reason: `MACD bearish cross, EMA(20/50) aligned, RSI ${Math.round(rsi)}`,
     });
   }
 
   // Engine 5: Volume surge + momentum
-  if (currentVol > avgVol * 2.5 && price > sma20 && rsi > 50 && rsi < 65) {
+  if (enabled("VOLUME_MOMENTUM") && currentVol > avgVol * 2.5 && price > sma20 && rsi > 50 && rsi < 65) {
     signals.push({
       engine: "VOLUME_MOMENTUM",
       signal: "BUY",
@@ -416,10 +426,10 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((sma20 - atr) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: "medium",
-      weight: W.VOLUME_MOMENTUM,
+      weight: weightOf("VOLUME_MOMENTUM"),
       reason: `Massive volume surge (${Math.round(currentVol / avgVol)}x avg), price above SMA(20)`,
     });
-  } else if (currentVol > avgVol * 2.5 && price < sma20 && rsi < 50 && rsi > 35) {
+  } else if (enabled("VOLUME_MOMENTUM") && currentVol > avgVol * 2.5 && price < sma20 && rsi < 50 && rsi > 35) {
     signals.push({
       engine: "VOLUME_MOMENTUM",
       signal: "SELL",
@@ -427,7 +437,7 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((sma20 + atr) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: "medium",
-      weight: W.VOLUME_MOMENTUM,
+      weight: weightOf("VOLUME_MOMENTUM"),
       reason: `Massive volume surge (${Math.round(currentVol / avgVol)}x avg), price below SMA(20)`,
     });
   }
@@ -438,7 +448,7 @@ export function detectSignal(candles: Candle[]): Candidate | null {
   const avwapLow = calculateAnchoredVwap(candles, "low");
   const avwapHigh = calculateAnchoredVwap(candles, "high");
 
-  if (avwapLow && price > avwapLow.value && prev.close <= avwapLow.value && rsi < 65) {
+  if (enabled("ANCHORED_VWAP") && avwapLow && price > avwapLow.value && prev.close <= avwapLow.value && rsi < 65) {
     signals.push({
       engine: "ANCHORED_VWAP",
       signal: "BUY",
@@ -446,10 +456,10 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((avwapLow.value - atr * 0.5) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: avwapLow.barsFromAnchor <= 10 ? "high" : "medium",
-      weight: W.ANCHORED_VWAP,
+      weight: weightOf("ANCHORED_VWAP"),
       reason: `Reclaimed swing-low anchored VWAP (${avwapLow.value.toFixed(2)}, ${avwapLow.barsFromAnchor} bars since anchor), RSI ${Math.round(rsi)}`,
     });
-  } else if (avwapHigh && price < avwapHigh.value && prev.close >= avwapHigh.value && rsi > 35) {
+  } else if (enabled("ANCHORED_VWAP") && avwapHigh && price < avwapHigh.value && prev.close >= avwapHigh.value && rsi > 35) {
     signals.push({
       engine: "ANCHORED_VWAP",
       signal: "SELL",
@@ -457,7 +467,7 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((avwapHigh.value + atr * 0.5) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: avwapHigh.barsFromAnchor <= 10 ? "high" : "medium",
-      weight: W.ANCHORED_VWAP,
+      weight: weightOf("ANCHORED_VWAP"),
       reason: `Rejected from swing-high anchored VWAP (${avwapHigh.value.toFixed(2)}, ${avwapHigh.barsFromAnchor} bars since anchor), RSI ${Math.round(rsi)}`,
     });
   }
@@ -465,7 +475,7 @@ export function detectSignal(candles: Candle[]): Candidate | null {
   // Engine 7: Liquidity sweep
   // A failed breakout through a recent extreme, ideally on expanding volume.
   const sweep = detectLiquiditySweep(candles, 20);
-  if (sweep) {
+  if (enabled("LIQUIDITY_SWEEP") && sweep) {
     // A swept LOW is a bullish invalidation (bears were caught);
     // a swept HIGH is bearish.
     const direction = sweep.side === "low" ? "BUY" : "SELL";
@@ -480,7 +490,7 @@ export function detectSignal(candles: Candle[]): Candidate | null {
       stopLoss: Math.round((sweep.sweptLevel - atr * 0.5) * 100) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: strongVolume ? "high" : "medium",
-      weight: W.LIQUIDITY_SWEEP,
+      weight: weightOf("LIQUIDITY_SWEEP"),
       reason: `Swept ${sweep.side} at ${sweep.sweptLevel.toFixed(2)} (${sweep.penetrationPct.toFixed(2)}% through) but closed back inside at ${sweep.close.toFixed(2)}; volume ${sweep.volumeRatio.toFixed(2)}x avg`,
     });
   }

@@ -3,12 +3,28 @@ import { NIFTY_500 } from "../engine/nifty500.js";
 import { loadTokens } from "../auth/kite.js";
 import { refreshFromSibling } from "../auth/sibling.js";
 import { dataFile, writeJson } from "../storage.js";
+import { loadStrategyConfig, type Grid, type StrategyConfig } from "../strategy/config.js";
 import { loadDailyHistory } from "./fetch.js";
-import { runBacktest, type BacktestInstrument } from "./run.js";
-import { formatReport } from "./report.js";
+import { runConfigs } from "./engine.js";
+import type { EntryOptions } from "./simulate.js";
+import {
+  loadDataset,
+  reportFromResults,
+  type BacktestInstrument,
+} from "./run.js";
+import { sweep, walkForward } from "./research.js";
+import { formatReport, formatSweep, formatWalkForward } from "./report.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Default grid for sweep / walk-forward: a coarse, readable set of axes that
+// spans the decisions most likely to move expectancy.
+const DEFAULT_GRID: Grid = {
+  stopMultiple: [0.75, 1, 1.5],
+  targetMultiple: [1, 2, 3],
+  topNPerDay: [0, 3],
+};
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -18,8 +34,23 @@ function flag(name: string): boolean {
   return process.argv.includes(`--${name}`);
 }
 
+function applyOverrides(base: StrategyConfig): StrategyConfig {
+  const config = { ...base, engines: { ...base.engines } };
+  const stop = arg("stop");
+  const target = arg("target");
+  const topn = arg("topn");
+  const minScore = arg("min-score");
+  const breakeven = arg("breakeven-r");
+  if (stop !== undefined) config.stopMultiple = Number(stop);
+  if (target !== undefined) config.targetMultiple = Number(target);
+  if (topn !== undefined) config.topNPerDay = Number(topn);
+  if (minScore !== undefined) config.minScore = Number(minScore);
+  if (breakeven !== undefined) config.breakevenAtR = Number(breakeven);
+  if (flag("no-regime")) config.regimeGate = false;
+  return config;
+}
+
 async function main() {
-  // Borrow a live session if our own token is stale, same as the server does.
   refreshFromSibling();
   const tokens = loadTokens();
   if (!tokens?.access_token) {
@@ -41,12 +72,11 @@ async function main() {
     .map((i) => ({ symbol: i.symbol, token: i.token }));
 
   console.log(
-    `Backtesting ${instruments.length} symbols ${from.toISOString().slice(0, 10)}..${to
+    `Loading ${instruments.length} symbols ${from.toISOString().slice(0, 10)}..${to
       .toISOString()
       .slice(0, 10)} (entry=${entry})\n`
   );
 
-  // Pace historical calls; Kite throttles per API key.
   let last = 0;
   const load = async (symbol: string, token: number) => {
     const wait = Math.max(0, last + 250 - Date.now());
@@ -55,18 +85,33 @@ async function main() {
     return loadDailyHistory(tokens, token, from, to, { noCache });
   };
 
-  const report = await runBacktest({
-    instruments,
-    load,
-    entry,
-    breakevenAtR: Number(arg("breakeven-r") ?? process.env.BREAKEVEN_AT_R) || 0,
-    onProgress: (done, total, symbol) => {
-      if (done % 10 === 0 || done === total) {
-        console.log(`  ${done}/${total} (${symbol})`);
-      }
-    },
+  const { dataset, failed } = await loadDataset(instruments, load, (done, total, symbol) => {
+    if (done % 25 === 0 || done === total) console.log(`  loaded ${done}/${total} (${symbol})`);
   });
 
+  const base = applyOverrides(loadStrategyConfig());
+  const opts: EntryOptions = { entry };
+
+  if (flag("sweep")) {
+    const { rows } = sweep(dataset, base, DEFAULT_GRID, opts);
+    console.log(`\n${formatSweep(rows)}`);
+    writeJson(dataFile("last-sweep.json"), rows);
+    return;
+  }
+
+  if (flag("walkforward")) {
+    const splitArg = arg("split");
+    const split = splitArg
+      ? new Date(splitArg)
+      : new Date(from.getTime() + (to.getTime() - from.getTime()) * 0.7);
+    const result = walkForward(dataset, base, DEFAULT_GRID, split, opts);
+    console.log(`\n${formatWalkForward(result)}`);
+    writeJson(dataFile("last-walkforward.json"), result);
+    return;
+  }
+
+  const results = runConfigs(dataset, [base], { entry, breakevenAtR: base.breakevenAtR });
+  const report = reportFromResults(dataset, results, failed, entry);
   writeJson(dataFile("backtest-report.json"), report);
   console.log(`\n${formatReport(report)}`);
 }

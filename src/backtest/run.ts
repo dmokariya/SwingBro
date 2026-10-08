@@ -1,21 +1,21 @@
 import type { Candle } from "../engine/signals.js";
 import type { TrackedTrade } from "../tracker/trades.js";
 import { buildScorecard, type Scorecard } from "../analytics/scorecard.js";
-import { simulateSymbol, type BacktestTrade } from "./simulate.js";
+import { DEFAULT_CONFIG, type StrategyConfig } from "../strategy/config.js";
+import { runConfigs, type Dataset, type ConfigResult } from "./engine.js";
+import type { EntryOptions } from "./simulate.js";
+import type { BacktestTrade } from "./simulate.js";
 
 export interface BacktestInstrument {
   symbol: string;
   token: number;
 }
 
-export interface BacktestOptions {
+export interface BacktestOptions extends EntryOptions {
   instruments: BacktestInstrument[];
   /** Loads daily history for one instrument. Injected so the runner is testable. */
   load: (symbol: string, token: number) => Promise<Candle[]>;
-  entry?: "nextOpen" | "close";
-  warmup?: number;
-  maxHoldBars?: number;
-  breakevenAtR?: number;
+  config?: StrategyConfig;
   onProgress?: (done: number, total: number, symbol: string) => void;
 }
 
@@ -27,9 +27,8 @@ export interface DataWarning {
 
 export interface BacktestReport {
   generatedAt: string;
+  config: StrategyConfig;
   entry: "nextOpen" | "close";
-  warmup: number;
-  breakevenAtR: number;
   symbols: number;
   failed: number;
   trades: number;
@@ -38,12 +37,14 @@ export interface BacktestReport {
   dataWarnings: DataWarning[];
 }
 
+const MIN_CANDLES = 65;
+
 /**
  * A single-day open gap far larger than any real move usually means an
  * unadjusted split/bonus. Kite normally adjusts these, so a cluster here is a
  * signal to check the data source rather than trust the backtest.
  */
-function checkGaps(symbol: string, candles: Candle[], threshold = 0.4): DataWarning[] {
+export function checkGaps(symbol: string, candles: Candle[], threshold = 0.4): DataWarning[] {
   const out: DataWarning[] = [];
   for (let i = 1; i < candles.length; i++) {
     const prev = candles[i - 1].close;
@@ -59,7 +60,7 @@ function checkGaps(symbol: string, candles: Candle[], threshold = 0.4): DataWarn
 }
 
 /** Adapt a simulated trade to the shape the scorecard consumes. */
-function toTracked(bt: BacktestTrade): TrackedTrade {
+export function toTracked(bt: BacktestTrade): TrackedTrade {
   return {
     id: `${bt.symbol}:${bt.direction}:${bt.entryDate}`,
     symbol: bt.symbol,
@@ -82,46 +83,58 @@ function toTracked(bt: BacktestTrade): TrackedTrade {
   };
 }
 
-export async function runBacktest(opts: BacktestOptions): Promise<BacktestReport> {
-  const warmup = opts.warmup ?? 60;
-  const entry = opts.entry ?? "nextOpen";
-
-  const trades: BacktestTrade[] = [];
-  const dataWarnings: DataWarning[] = [];
+export async function loadDataset(
+  instruments: BacktestInstrument[],
+  load: (symbol: string, token: number) => Promise<Candle[]>,
+  onProgress?: (done: number, total: number, symbol: string) => void
+): Promise<{ dataset: Dataset[]; failed: number }> {
+  const dataset: Dataset[] = [];
   let failed = 0;
 
-  for (let i = 0; i < opts.instruments.length; i++) {
-    const { symbol, token } = opts.instruments[i];
+  for (let i = 0; i < instruments.length; i++) {
+    const { symbol, token } = instruments[i];
     try {
-      const candles = await opts.load(symbol, token);
-      dataWarnings.push(...checkGaps(symbol, candles));
-      if (candles.length >= warmup + 5) {
-        trades.push(
-          ...simulateSymbol(symbol, candles, {
-            warmup,
-            entry,
-            maxHoldBars: opts.maxHoldBars,
-            breakevenAtR: opts.breakevenAtR,
-          })
-        );
-      } else {
-        failed++;
-      }
+      const candles = await load(symbol, token);
+      if (candles.length >= MIN_CANDLES) dataset.push({ symbol, candles });
+      else failed++;
     } catch {
       failed++;
     }
-    opts.onProgress?.(i + 1, opts.instruments.length, symbol);
+    onProgress?.(i + 1, instruments.length, symbol);
   }
+
+  return { dataset, failed };
+}
+
+export function reportFromResults(
+  dataset: Dataset[],
+  results: ConfigResult[],
+  failed: number,
+  entry: "nextOpen" | "close"
+): BacktestReport {
+  const trades = results.flatMap((r) => r.trades);
+  const warnings = dataset.flatMap((d) => checkGaps(d.symbol, d.candles)).slice(0, 20);
 
   return {
     generatedAt: new Date().toISOString(),
+    config: results[0]?.config ?? DEFAULT_CONFIG,
     entry,
-    warmup,
-    breakevenAtR: opts.breakevenAtR ?? 0,
-    symbols: opts.instruments.length - failed,
+    symbols: dataset.length,
     failed,
     trades: trades.length,
     scorecard: buildScorecard(trades.map(toTracked)),
-    dataWarnings: dataWarnings.slice(0, 20),
+    dataWarnings: warnings,
   };
+}
+
+export async function runBacktest(opts: BacktestOptions): Promise<BacktestReport> {
+  const { dataset, failed } = await loadDataset(opts.instruments, opts.load, opts.onProgress);
+  const config = opts.config ?? DEFAULT_CONFIG;
+  const entry = opts.entry ?? "nextOpen";
+  const results = runConfigs(dataset, [config], {
+    entry,
+    maxHoldBars: opts.maxHoldBars,
+    breakevenAtR: config.breakevenAtR,
+  });
+  return reportFromResults(dataset, results, failed, entry);
 }

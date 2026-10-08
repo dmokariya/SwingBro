@@ -1,0 +1,105 @@
+import type { Candidate } from "../engine/signals.js";
+import { ENGINE_WEIGHTS, type EngineName, type EngineWeights } from "../engine/signals.js";
+import { dataFile, readJson } from "../storage.js";
+
+/**
+ * A strategy is the full, reproducible description of how signals become
+ * trades. Everything a research run varies lives here, so an experiment can be
+ * named, saved and replayed. Defaults reproduce the pre-research behaviour.
+ */
+export interface StrategyConfig {
+  name: string;
+  /** Weight per engine; 0 disables it. */
+  engines: Record<EngineName, number>;
+  /** Multiplies the entry-to-stop distance. */
+  stopMultiple: number;
+  /** Multiplies the entry-to-target distance. */
+  targetMultiple: number;
+  /** Keep at most N signals per market date (0 = no cap). */
+  topNPerDay: number;
+  /** Drop signals scoring below this (0 = no floor). */
+  minScore: number;
+  regimeGate: boolean;
+  minTurnover: number;
+  breakevenAtR: number;
+}
+
+export const DEFAULT_CONFIG: StrategyConfig = {
+  name: "default",
+  engines: { ...ENGINE_WEIGHTS },
+  stopMultiple: 1,
+  targetMultiple: 1,
+  topNPerDay: 0,
+  minScore: 0,
+  regimeGate: true,
+  minTurnover: 2e7,
+  breakevenAtR: 0,
+};
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * Rescale a candidate's target and stop around its entry price. The multiples
+ * are direction-agnostic because they scale signed distances.
+ */
+export function applyMultiples(
+  c: Candidate,
+  config: StrategyConfig
+): { targetPrice: number; stopLoss: number } {
+  const entry = c.currentPrice;
+  const stopDist = entry - c.stopLoss;
+  const targetDist = c.targetPrice - entry;
+  return {
+    stopLoss: round2(entry - stopDist * config.stopMultiple),
+    targetPrice: round2(entry + targetDist * config.targetMultiple),
+  };
+}
+
+export type Grid = Partial<{
+  stopMultiple: number[];
+  targetMultiple: number[];
+  topNPerDay: number[];
+  minScore: number[];
+  breakevenAtR: number[];
+  engines: EngineWeights[];
+}>;
+
+/** Cartesian product of the supplied axes; unspecified axes keep the base. */
+export function expandGrid(base: StrategyConfig, grid: Grid): StrategyConfig[] {
+  const axes: { key: keyof StrategyConfig; values: unknown[] }[] = [];
+  for (const key of Object.keys(grid) as (keyof Grid)[]) {
+    const values = grid[key];
+    if (values && values.length) axes.push({ key: key as keyof StrategyConfig, values });
+  }
+
+  let configs: StrategyConfig[] = [{ ...base }];
+  for (const axis of axes) {
+    const next: StrategyConfig[] = [];
+    for (const c of configs) {
+      for (const value of axis.values) {
+        const variant: StrategyConfig = { ...c, [axis.key]: value } as StrategyConfig;
+        if (axis.key === "engines") {
+          variant.engines = { ...base.engines, ...(value as EngineWeights) } as Record<
+            EngineName,
+            number
+          >;
+        }
+        next.push(variant);
+      }
+    }
+    configs = next;
+  }
+
+  return configs.map((c, i) => ({ ...c, name: `${base.name}#${i}` }));
+}
+
+/** Load `~/.swingbro/strategy.json` over the defaults, if present. */
+export function loadStrategyConfig(): StrategyConfig {
+  const saved = readJson<Partial<StrategyConfig> | null>(dataFile("strategy.json"), null);
+  if (!saved) return DEFAULT_CONFIG;
+  return {
+    ...DEFAULT_CONFIG,
+    ...saved,
+    engines: { ...DEFAULT_CONFIG.engines, ...(saved.engines ?? {}) },
+  };
+}
