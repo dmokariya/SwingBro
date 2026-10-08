@@ -14,6 +14,7 @@ function makeTrade(overrides: Partial<TrackedTrade> = {}): TrackedTrade {
     entryAt: new Date(now).toISOString(),
     targetPrice: 110,
     stopLoss: 95,
+    initialStopLoss: 95,
     durationDays: 5,
     expectedBy: new Date(now + 5 * DAY_MS).toISOString(),
     engines: [],
@@ -86,6 +87,24 @@ test("a SELL trade profits when price falls to target", () => {
   applyBar(trade, bar({ high: 101, low: 89, close: 90 }));
   assert.equal(trade.status, "target_hit");
   assert.ok((trade.pnlPct ?? 0) > 0);
+});
+
+test("breakeven stop ratchets to entry once 1R is reached", () => {
+  process.env.BREAKEVEN_AT_R = "1";
+  try {
+    const trade = makeTrade();
+    // +1R favourable excursion (high 106 >= 100 + 5).
+    applyBar(trade, bar({ high: 106, low: 99, close: 105 }));
+    assert.equal(trade.stopLoss, 100);
+    assert.equal(trade.status, "tracking");
+
+    // Next bar dips to the ratcheted stop: closes flat, not a loss.
+    applyBar(trade, bar({ high: 101, low: 99, close: 99 }));
+    assert.equal(trade.status, "stop_hit");
+    assert.equal(trade.pnlPct, 0);
+  } finally {
+    delete process.env.BREAKEVEN_AT_R;
+  }
 });
 
 test("addTradingDays skips weekends", () => {

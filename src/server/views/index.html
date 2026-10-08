@@ -169,6 +169,66 @@
   </tbody>
 </table>
 
+<h2 class="section">Engine Scorecard
+  <span class="section-hint">win rate, expectancy (R) and total R per slice — recomputed from the ledger</span>
+</h2>
+
+<div class="stats stats-tight">
+  <div class="stat"><div class="val" id="scResolved">-</div><div class="label">Resolved</div></div>
+  <div class="stat"><div class="val" id="scWinRate">-</div><div class="label">Win Rate</div></div>
+  <div class="stat"><div class="val" id="scAvgPnl">-</div><div class="label">Avg P&amp;L</div></div>
+  <div class="stat"><div class="val" id="scExpR">-</div><div class="label">Expectancy (R)</div></div>
+  <div class="stat"><div class="val" id="scTotalR">-</div><div class="label">Total R</div></div>
+  <div class="stat"><div class="val" id="scPF">-</div><div class="label">Profit Factor</div></div>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Group</th>
+      <th>Slice</th>
+      <th>Trades</th>
+      <th>Resolved</th>
+      <th>Win %</th>
+      <th>Avg P&amp;L</th>
+      <th>Exp. R</th>
+      <th>Total R</th>
+    </tr>
+  </thead>
+  <tbody id="scoreRows">
+    <tr><td colspan="8" class="empty">No resolved trades yet</td></tr>
+  </tbody>
+</table>
+
+<h2 class="section">Backtest
+  <span class="section-hint">replay the signal + exit logic over history for a real sample</span>
+</h2>
+
+<div class="controls">
+  <input id="btLimit" type="number" value="100" min="1" max="499"
+         style="background:#1a1a2e;border:1px solid #2a2a3e;color:#e0e0e0;padding:10px;border-radius:6px;width:90px" />
+  <button id="btBtn" onclick="runBacktest()">Run backtest</button>
+  <span class="meta" id="btStatus" style="align-self:center"></span>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Group</th>
+      <th>Slice</th>
+      <th>Trades</th>
+      <th>Resolved</th>
+      <th>Win %</th>
+      <th>Avg P&amp;L</th>
+      <th>Exp. R</th>
+      <th>Total R</th>
+    </tr>
+  </thead>
+  <tbody id="btRows">
+    <tr><td colspan="8" class="empty">No backtest run yet</td></tr>
+  </tbody>
+</table>
+
 <script>
   const API = "/api";
 
@@ -458,11 +518,115 @@
     btn.textContent = "Refresh prices";
   }
 
+  function bucketCell(b) {
+    const wr = b.winRate == null ? "-" : Math.round(b.winRate) + "%";
+    const pnl = b.avgPnlPct == null ? "-" : (b.avgPnlPct >= 0 ? "+" : "") + b.avgPnlPct.toFixed(2) + "%";
+    const exp = b.expectancyR == null ? "-" : (b.expectancyR >= 0 ? "+" : "") + b.expectancyR.toFixed(2) + "R";
+    const tot = b.totalR == null ? "-" : (b.totalR >= 0 ? "+" : "") + b.totalR.toFixed(2) + "R";
+    const pnlClass = b.avgPnlPct == null ? "" : b.avgPnlPct >= 0 ? "pnl pos" : "pnl neg";
+    return `<tr>
+      <td class="engine-list"></td>
+      <td style="font-weight:600">${b.key}</td>
+      <td>${b.trades}</td>
+      <td>${b.resolved}</td>
+      <td>${wr}</td>
+      <td class="${pnlClass}">${pnl}</td>
+      <td>${exp}</td>
+      <td>${tot}</td>
+    </tr>`;
+  }
+
+  function renderScorecard(card) {
+    const o = card.overall || {};
+    document.getElementById("scResolved").textContent = o.resolved ?? 0;
+    document.getElementById("scWinRate").textContent =
+      o.winRate == null ? "-" : Math.round(o.winRate) + "%";
+    document.getElementById("scAvgPnl").textContent =
+      o.avgPnlPct == null ? "-" : (o.avgPnlPct >= 0 ? "+" : "") + o.avgPnlPct.toFixed(2) + "%";
+    document.getElementById("scExpR").textContent =
+      o.expectancyR == null ? "-" : (o.expectancyR >= 0 ? "+" : "") + o.expectancyR.toFixed(2) + "R";
+    document.getElementById("scTotalR").textContent =
+      o.totalR == null ? "-" : (o.totalR >= 0 ? "+" : "") + o.totalR.toFixed(2) + "R";
+
+    const rows = [];
+    const push = (group, buckets) => buckets.forEach(b => rows.push(bucketCell(b).replace(
+      '<td class="engine-list"></td>',
+      `<td class="engine-list"><b>${group}</b></td>`
+    )));
+    push("ENGINE", card.byEngine || []);
+    push("DIR", card.byDirection || []);
+    push("CONF", card.byConfidence || []);
+    push("DUR", card.byDuration || []);
+
+    document.getElementById("scoreRows").innerHTML = rows.length
+      ? rows.join("")
+      : '<tr><td colspan="8" class="empty">No resolved trades yet</td></tr>';
+  }
+
+  function renderBacktest(payload) {
+    const job = payload.job;
+    const report = payload.report;
+    const status = document.getElementById("btStatus");
+
+    if (job && job.state === "running") {
+      const p = job.progress;
+      status.textContent = p ? `running… ${p.done}/${p.total} (${p.symbol})` : "starting…";
+      document.getElementById("btBtn").disabled = true;
+    } else {
+      document.getElementById("btBtn").disabled = false;
+      status.textContent = job && job.state === "error" ? "error: " + job.error : "";
+    }
+
+    const rows = [];
+    const push = (group, buckets) => (buckets || []).forEach(b => rows.push(bucketCell(b).replace(
+      '<td class="engine-list"></td>',
+      `<td class="engine-list"><b>${group}</b></td>`
+    )));
+
+    if (report) {
+      status.textContent =
+        `last: ${report.trades} trades / ${report.symbols} symbols, entry ${report.entry}` +
+        (job && job.state === "running" ? " (running…)" : "");
+      push("OVERALL", [report.scorecard.overall]);
+      push("ENGINE", report.scorecard.byEngine);
+      push("DIR", report.scorecard.byDirection);
+    }
+
+    document.getElementById("btRows").innerHTML = rows.length
+      ? rows.join("")
+      : '<tr><td colspan="8" class="empty">No backtest run yet</td></tr>';
+  }
+
+  async function runBacktest() {
+    const limit = Number(document.getElementById("btLimit").value) || 100;
+    try {
+      const res = await api("/backtest", { method: "POST", body: JSON.stringify({ limit }) });
+      if (res.error) { showError(res.error); return; }
+      pollBacktest();
+    } catch (e) {
+      showError("Backtest failed: " + e.message);
+    }
+  }
+
+  async function pollBacktest() {
+    const payload = await api("/backtest");
+    renderBacktest(payload);
+    if (payload.job && payload.job.state === "running") {
+      setTimeout(pollBacktest, 3000);
+    }
+  }
+
+  async function loadScorecard() {
+    try { renderScorecard(await api("/scorecard")); } catch {}
+  }
+
   async function loadSaved() {
     try {
       render(await api("/candidates"));
       renderTrades(await api("/trades"));
       renderAuth(await api("/status"));
+      await loadScorecard();
+      renderBacktest(await api("/backtest"));
     } catch {}
   }
 

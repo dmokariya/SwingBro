@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 
 // All persistent state lives in one directory. Files may hold an access token,
 // so writes are 0600 and the parent directory is created lazily.
@@ -19,7 +19,8 @@ export function readJson<T>(file: string, fallback: T): T {
 }
 
 export function writeJson(file: string, data: unknown): void {
-  if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true });
+  const dir = dirname(file);
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
   // Write to a temp file and rename, so a crash mid-write can never leave a
   // truncated JSON file that then fails to parse on the next read.

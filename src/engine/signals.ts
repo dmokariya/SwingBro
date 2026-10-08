@@ -38,6 +38,24 @@ export interface Candidate {
   /** Engines that fired at all (agreeing + opposing). */
   totalEngines: number;
   lastUpdated: string;
+
+  // --- Market-context fields attached by the scanner (data.ts) ---
+  /** Market regime in force when the scan ran: risk-on / neutral / risk-off. */
+  regime?: string;
+  /** Share of the scanned universe trading above its 50-day SMA (0..1). */
+  breadth?: number;
+  /** 20-day return relative to the universe median, in percentage points. */
+  relStrength?: number;
+  /** Average daily turnover (price x volume) over the last 20 sessions. */
+  turnover?: number;
+  /** Per-share risk (entry to stop) used for position sizing. */
+  riskPerShare?: number;
+  /** Suggested quantity for the configured capital / risk per trade. */
+  positionSize?: number;
+  /** Last N closes, for a sparkline. */
+  spark?: number[];
+  /** True when this candidate is new versus the previous scan. */
+  isNew?: boolean;
 }
 
 function toDateStr(d: Date): string {

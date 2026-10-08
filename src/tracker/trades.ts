@@ -2,6 +2,7 @@ import { KiteTokens, kiteGet } from "../auth/kite.js";
 import type { Candidate } from "../engine/signals.js";
 import { NIFTY_500 } from "../engine/nifty500.js";
 import { dataFile, readJson, writeJson } from "../storage.js";
+import { touchOutcome } from "./levels.js";
 
 const TRADES_FILE = dataFile("trades.json");
 
@@ -16,12 +17,16 @@ export interface TrackedTrade {
   entryAt: string;
   targetPrice: number;
   stopLoss: number;
+  /** Stop as first logged; preserved when breakeven ratchets stopLoss upward. */
+  initialStopLoss?: number;
   durationDays: number;
   expectedBy: string;
   engines: string[];
   agreeCount: number;
   totalEngines: number;
   confidence: string;
+  /** Market regime in force when the trade was logged (risk-on/neutral/risk-off). */
+  regime?: string;
   status: TradeStatus;
   lastPrice: number | null;
   lastPriceAt: string | null;
@@ -95,6 +100,7 @@ export function recordCandidates(candidates: Candidate[]): TrackedTrade[] {
       entryAt: now.toISOString(),
       targetPrice: c.targetPrice,
       stopLoss: c.stopLoss,
+      initialStopLoss: c.stopLoss,
       durationDays: duration,
       expectedBy: addTradingDays(now, duration).toISOString(),
       engines: (c.signals || [])
@@ -103,6 +109,7 @@ export function recordCandidates(candidates: Candidate[]): TrackedTrade[] {
       agreeCount: c.agreeCount ?? 0,
       totalEngines: c.totalEngines ?? 0,
       confidence: c.confidence,
+      regime: c.regime,
       status: "tracking",
       lastPrice: c.currentPrice,
       lastPriceAt: now.toISOString(),
@@ -133,16 +140,7 @@ function pnlAt(trade: TrackedTrade, price: number): number {
 }
 
 function firstTouch(trade: TrackedTrade, bar: Bar): "target_hit" | "stop_hit" | null {
-  // Test the adverse level first: if one bar spans both the stop and the target
-  // the intrabar order is unknowable, so assume the worse outcome.
-  if (trade.direction === "BUY") {
-    if (bar.low <= trade.stopLoss) return "stop_hit";
-    if (bar.high >= trade.targetPrice) return "target_hit";
-  } else {
-    if (bar.high >= trade.stopLoss) return "stop_hit";
-    if (bar.low <= trade.targetPrice) return "target_hit";
-  }
-  return null;
+  return touchOutcome(trade.direction, trade.stopLoss, trade.targetPrice, bar);
 }
 
 /**
@@ -164,9 +162,35 @@ export function applyBar(trade: TrackedTrade, bar: Bar, at: Date = new Date(bar.
     trade.status = hit;
     trade.pnlPct = pnlAt(trade, hit === "target_hit" ? trade.targetPrice : trade.stopLoss);
     trade.closedAt = at.toISOString();
-  } else if (at.getTime() > new Date(trade.expectedBy).getTime()) {
-    trade.status = "expired";
-    trade.closedAt = at.toISOString();
+  } else {
+    maybeMoveToBreakeven(trade, bar);
+    if (at.getTime() > new Date(trade.expectedBy).getTime()) {
+      trade.status = "expired";
+      trade.closedAt = at.toISOString();
+    }
+  }
+}
+
+/**
+ * Opt-in via BREAKEVEN_AT_R: once a bar's favourable excursion reaches that
+ * multiple of the initial risk, ratchet the stop to entry for later bars. Runs
+ * only after the current bar's stop/target check, so a single bar never both
+ * triggers the move and is stopped at the new level.
+ */
+function maybeMoveToBreakeven(trade: TrackedTrade, bar: Bar): void {
+  const beR = Number(process.env.BREAKEVEN_AT_R) || 0;
+  if (beR <= 0) return;
+
+  const anchor = trade.initialStopLoss ?? trade.stopLoss;
+  const risk = Math.abs(trade.entryPrice - anchor);
+  if (risk <= 0) return;
+
+  if (trade.direction === "BUY") {
+    if (trade.stopLoss < trade.entryPrice && bar.high >= trade.entryPrice + beR * risk) {
+      trade.stopLoss = trade.entryPrice;
+    }
+  } else if (trade.stopLoss > trade.entryPrice && bar.low <= trade.entryPrice - beR * risk) {
+    trade.stopLoss = trade.entryPrice;
   }
 }
 
@@ -267,15 +291,64 @@ export interface TradeSummary {
   winRate: number | null;
   avgPnlPct: number | null;
   avgOpenPnlPct: number | null;
+  /** Average return of winning resolved trades, in %. */
+  avgWinPct: number | null;
+  /** Average return of losing resolved trades, in % (negative). */
+  avgLossPct: number | null;
+  /** Gross win % / gross loss %; > 1 is profitable, null when no losses. */
+  profitFactor: number | null;
+  /** Risk in % of entry (distance from entry to stop). */
+  avgRiskPct: number | null;
+  /** Mean realised R-multiple over resolved trades. */
+  expectancyR: number | null;
+  /** Sum of realised R-multiples. */
+  totalR: number;
+  /** Mean calendar days held for resolved trades. */
+  avgHoldDays: number | null;
+}
+
+const HOLD_DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Distance from entry to stop, as a percentage of entry. Uses the initial stop
+ * so a stop ratcheted to breakeven does not make the trade look risk-free.
+ */
+export function riskPct(t: TrackedTrade): number | null {
+  const risk = Math.abs(t.entryPrice - (t.initialStopLoss ?? t.stopLoss));
+  return t.entryPrice > 0 && risk > 0 ? (risk / t.entryPrice) * 100 : null;
+}
+
+/**
+ * Realised R-multiple: return divided by the risk taken (entry-to-stop). A +2R
+ * win means the trade made twice what it risked. Null when risk or P&L is
+ * undefined.
+ */
+export function realizedR(t: TrackedTrade): number | null {
+  const rp = riskPct(t);
+  if (rp === null || t.pnlPct === null || rp === 0) return null;
+  return t.pnlPct / rp;
+}
+
+function mean(xs: number[]): number | null {
+  return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
 }
 
 export function summarize(trades: TrackedTrade[]): TradeSummary {
   const resolved = trades.filter((t) => t.status !== "tracking");
   const open = trades.filter((t) => t.status === "tracking");
   const wins = resolved.filter((t) => (t.pnlPct ?? 0) > 0);
+  const losses = resolved.filter((t) => (t.pnlPct ?? 0) < 0);
 
-  const avg = (xs: number[]) =>
-    xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+  const grossWin = wins.reduce((s, t) => s + (t.pnlPct ?? 0), 0);
+  const grossLoss = losses.reduce((s, t) => s + (t.pnlPct ?? 0), 0);
+
+  const rs = resolved
+    .map(realizedR)
+    .filter((r): r is number => r !== null);
+
+  const holds = resolved
+    .filter((t) => t.closedAt)
+    .map((t) => (new Date(t.closedAt as string).getTime() - new Date(t.entryAt).getTime()) / HOLD_DAY_MS);
 
   return {
     total: trades.length,
@@ -285,7 +358,14 @@ export function summarize(trades: TrackedTrade[]): TradeSummary {
     expired: trades.filter((t) => t.status === "expired").length,
     resolved: resolved.length,
     winRate: resolved.length ? (wins.length / resolved.length) * 100 : null,
-    avgPnlPct: avg(resolved.map((t) => t.pnlPct ?? 0)),
-    avgOpenPnlPct: avg(open.map((t) => t.pnlPct ?? 0)),
+    avgPnlPct: mean(resolved.map((t) => t.pnlPct ?? 0)),
+    avgOpenPnlPct: mean(open.map((t) => t.pnlPct ?? 0)),
+    avgWinPct: mean(wins.map((t) => t.pnlPct ?? 0)),
+    avgLossPct: mean(losses.map((t) => t.pnlPct ?? 0)),
+    profitFactor: grossLoss !== 0 ? grossWin / Math.abs(grossLoss) : null,
+    avgRiskPct: mean(resolved.map(riskPct).filter((r): r is number => r !== null)),
+    expectancyR: mean(rs),
+    totalR: rs.reduce((a, b) => a + b, 0),
+    avgHoldDays: mean(holds),
   };
 }

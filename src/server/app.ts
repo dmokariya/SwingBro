@@ -9,7 +9,14 @@ import {
 } from "../auth/kite.js";
 import { scanAll } from "../engine/data.js";
 import type { Candidate } from "../engine/signals.js";
+import type { MarketContext } from "../engine/context.js";
 import { NIFTY_500 } from "../engine/nifty500.js";
+import { buildScorecard } from "../analytics/scorecard.js";
+import {
+  launchBacktest,
+  getBacktestJob,
+  loadBacktestReport,
+} from "../backtest/job.js";
 import { checkAuth, getAuthState } from "../auth/watcher.js";
 import {
   loadTrades,
@@ -36,6 +43,10 @@ export interface ScanMeta {
   universe: number;
   candidateCount?: number;
   openTrades?: number;
+  /** Market context computed from the scanned universe. */
+  context?: MarketContext;
+  gated?: number;
+  liquidityFiltered?: number;
 }
 
 export interface HistoryEntry {
@@ -113,9 +124,20 @@ async function runScanJob(job: ScanJob) {
     const tokens = loadTokens();
     if (!tokens?.access_token) throw new Error("No token available.");
 
-    const { candidates, scanned, failed, errors, rateLimited } = await scanAll(tokens);
+    const { candidates, scanned, failed, errors, rateLimited, context, gated, liquidityFiltered } =
+      await scanAll(tokens);
     const scannedAt = new Date().toISOString();
-    const meta = { scannedAt, scanned, failed, errors, rateLimited, universe: UNIVERSE };
+    const meta = {
+      scannedAt,
+      scanned,
+      failed,
+      errors,
+      rateLimited,
+      universe: UNIVERSE,
+      context,
+      gated,
+      liquidityFiltered,
+    };
 
     saveCandidates(candidates);
     saveScanMeta(meta);
@@ -135,7 +157,9 @@ async function runScanJob(job: ScanJob) {
     job.meta = { ...meta, candidateCount: candidates.length, openTrades };
     job.state = "done";
     console.log(
-      `Scan complete (${job.trigger}): ${candidates.length} candidates from ${scanned}/${UNIVERSE} symbols, ${openTrades} open trades`
+      `Scan complete (${job.trigger}): ${candidates.length} candidates from ${scanned}/${UNIVERSE} ` +
+        `symbols, regime ${context.regime} (breadth ${context.breadth ?? "n/a"}), ` +
+        `${gated} gated, ${liquidityFiltered} illiquid, ${openTrades} open trades`
     );
   } catch (e) {
     job.state = "error";
@@ -205,6 +229,22 @@ router.get("/scan/:id", (_req, res) => {
 router.get("/trades", (_req, res) => {
   const trades = loadTrades();
   res.json({ trades, summary: summarize(trades) });
+});
+
+// Per-engine / direction / confidence / duration scorecard, recomputed from the
+// ledger on every request so it always reflects the latest resolutions.
+router.get("/scorecard", (_req, res) => {
+  res.json(buildScorecard(loadTrades()));
+});
+
+// Last backtest report plus the status of any run in flight.
+router.get("/backtest", (_req, res) => {
+  res.json({ job: getBacktestJob(), report: loadBacktestReport() });
+});
+
+router.post("/backtest", (req, res) => {
+  const job = launchBacktest(req.body || {});
+  res.json({ jobId: job.id, state: job.state, startedAt: job.startedAt });
 });
 
 router.post("/trades/refresh", async (_req, res) => {
