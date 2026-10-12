@@ -15,6 +15,8 @@ export interface StrategyConfig {
   stopMultiple: number;
   /** Multiplies the entry-to-target distance. */
   targetMultiple: number;
+  /** Hard ceiling on target distance, as a % of entry (keeps R:R sane). */
+  maxTargetPct: number;
   /** Keep at most N signals per market date (0 = no cap). */
   topNPerDay: number;
   /** Drop signals scoring below this (0 = no floor). */
@@ -29,6 +31,7 @@ export const DEFAULT_CONFIG: StrategyConfig = {
   engines: { ...ENGINE_WEIGHTS },
   stopMultiple: 1,
   targetMultiple: 1,
+  maxTargetPct: 15,
   topNPerDay: 0,
   minScore: 0,
   regimeGate: true,
@@ -48,10 +51,19 @@ export function applyMultiples(
 ): { targetPrice: number; stopLoss: number } {
   const entry = c.currentPrice;
   const stopDist = entry - c.stopLoss;
-  const targetDist = c.targetPrice - entry;
+
+  // Scale the reward, then cap it. Without a cap, engines that use a multiple
+  // of the recent range (huge on volatile names) produce 30%+ targets and
+  // reward:risk of 20x+, which is unrealistic and distorts ranking.
+  let targetDist = (c.targetPrice - entry) * config.targetMultiple;
+  const maxDist = (Math.abs(entry) * (config.maxTargetPct ?? 15)) / 100;
+  if (maxDist > 0 && Math.abs(targetDist) > maxDist) {
+    targetDist = Math.sign(targetDist) * maxDist;
+  }
+
   return {
     stopLoss: round2(entry - stopDist * config.stopMultiple),
-    targetPrice: round2(entry + targetDist * config.targetMultiple),
+    targetPrice: round2(entry + targetDist),
   };
 }
 

@@ -32,6 +32,19 @@ function quietUptrend(n = 59, start = 100, step = 0.15): Candle[] {
   });
 }
 
+function quietDowntrend(n = 59, start = 110, step = 0.15): Candle[] {
+  return Array.from({ length: n }, (_, i) => {
+    const close = start - i * step;
+    return candle(close, {
+      date: i,
+      open: close + 0.05,
+      high: close + 0.1,
+      low: close - 0.1,
+      volume: 1000,
+    });
+  });
+}
+
 test("a liquidity sweep alone still produces a candidate", () => {
   const candles = quietUptrend();
   const priorHigh = Math.max(...candles.slice(-20).map((c) => c.high));
@@ -54,6 +67,30 @@ test("a liquidity sweep alone still produces a candidate", () => {
     "expected the liquidity-sweep engine to be present"
   );
   assert.equal(candidate.finalSignal, "SELL");
+  // A short's stop must sit ABOVE entry, not below it.
+  assert.ok(
+    candidate.stopLoss > candidate.currentPrice,
+    `short stop ${candidate.stopLoss} must be above entry ${candidate.currentPrice}`
+  );
+});
+
+test("a swept low is a BUY with the stop below entry", () => {
+  const candles = quietDowntrend();
+  const priorLow = Math.min(...candles.slice(-20).map((c) => c.low));
+  candles.push(
+    candle(priorLow + 0.3, {
+      date: candles.length,
+      open: priorLow + 0.1,
+      high: priorLow + 0.5,
+      low: priorLow - 3,
+      volume: 1000,
+    })
+  );
+
+  const candidate = detectSignal(candles);
+  assert.ok(candidate);
+  assert.equal(candidate.finalSignal, "BUY");
+  assert.ok(candidate.stopLoss < candidate.currentPrice);
 });
 
 test("a bearish liquidity sweep outranks a lone low-weight opposite vote", () => {

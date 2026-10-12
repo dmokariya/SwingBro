@@ -487,7 +487,15 @@ export function detectSignal(candles: Candle[], weights?: EngineWeights): Candid
         direction === "BUY"
           ? Math.round((price + range * 1.3) * 100) / 100
           : Math.round((price - range * 1.3) * 100) / 100,
-      stopLoss: Math.round((sweep.sweptLevel - atr * 0.5) * 100) / 100,
+      // Stop goes on the far side of the swept level: above the high for a
+      // short, below the low for a long. A fixed "-" put short stops on the
+      // wrong side of entry.
+      stopLoss:
+        Math.round(
+          (direction === "BUY"
+            ? sweep.sweptLevel - atr * 0.5
+            : sweep.sweptLevel + atr * 0.5) * 100
+        ) / 100,
       durationDays: estimateDurationDays(candles),
       confidence: strongVolume ? "high" : "medium",
       weight: weightOf("LIQUIDITY_SWEEP"),

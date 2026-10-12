@@ -74,9 +74,20 @@ test("applyMultiples handles SELL direction", () => {
     ...DEFAULT_CONFIG,
     stopMultiple: 2,
     targetMultiple: 2,
+    maxTargetPct: 100, // disable the cap to test pure scaling
   });
   assert.equal(stopLoss, 110); // entry 100 + 5*2
   assert.equal(targetPrice, 80); // entry 100 - 10*2
+});
+
+test("applyMultiples caps the target at maxTargetPct", () => {
+  const c = candidate({ targetPrice: 170 }); // raw reward 70% of entry
+  const { targetPrice } = applyMultiples(c, {
+    ...DEFAULT_CONFIG,
+    targetMultiple: 2,
+    maxTargetPct: 15,
+  });
+  assert.equal(targetPrice, 115); // capped at +15%
 });
 
 test("scoreCandidate rewards agreement, weight, confidence and R:R", () => {

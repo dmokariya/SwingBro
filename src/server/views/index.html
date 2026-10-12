@@ -308,6 +308,15 @@
     return (((to - from) / from) * 100).toFixed(1);
   }
 
+  // Sign-aware delta chip: direction sets the colour, so a short's target or a
+  // stop above entry never render as the wrong colour with a stray "+".
+  function deltaSpan(from, to) {
+    const p = pct(from, to);
+    if (p === null) return "";
+    const n = Number(p);
+    return `<span class="delta ${n >= 0 ? "up" : "down"}">${n >= 0 ? "+" : ""}${p}%</span>`;
+  }
+
   // Weekdays elapsed, matching the trading-day expiry horizon used on the server.
   function tradingDaysBetween(from, to) {
     let count = 0;
@@ -457,8 +466,6 @@
       const signalClass = isConflict ? "signal-conflict" : "signal-" + c.finalSignal.toLowerCase();
       const signalText = isConflict ? "CONFLICT" : c.finalSignal;
       const confClass = "conf-" + c.confidence;
-      const upPct = pct(c.currentPrice, c.targetPrice);
-      const downPct = pct(c.currentPrice, c.stopLoss);
       const engines = c.signals
         .map(s => '<span class="' + s.signal.toLowerCase() +
                   '" title="' + s.reason.replace(/"/g, "&quot;") + '">' +
@@ -487,8 +494,8 @@
           <td class="${signalClass}">${signalText}${c.resolvedByWeight ? ' <span class="wtag" title="Votes tied; higher-weight engine decided">w</span>' : ""}</td>
           <td class="${agreeClass}" title="${agreeTitle}">${agree}/${total}</td>
           <td>${fmt(c.currentPrice)}</td>
-          <td>${c.targetPrice ? fmt(c.targetPrice) + ' <span class="delta up">+' + upPct + '%</span>' : "-"}</td>
-          <td>${c.stopLoss ? fmt(c.stopLoss) + ' <span class="delta down">' + downPct + '%</span>' : "-"}</td>
+          <td>${c.targetPrice ? fmt(c.targetPrice) + ' ' + deltaSpan(c.currentPrice, c.targetPrice) : "-"}</td>
+          <td>${c.stopLoss ? fmt(c.stopLoss) + ' ' + deltaSpan(c.currentPrice, c.stopLoss) : "-"}</td>
           <td>${c.durationDays ? c.durationDays + "d" : "-"}</td>
           <td><span class="${confClass}">${c.confidence}</span></td>
           <td class="engine-list">${engines}</td>
