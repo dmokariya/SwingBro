@@ -180,12 +180,15 @@ export function buildBriefing(input: BriefingInput): Briefing {
   // --- Research ---
   const wf = input.walkforward;
   const trusted = wf?.rows.filter((r) => r.trusted) ?? [];
+  const best = [...trusted].sort(
+    (a, b) => (b.oosExpectancyR ?? -Infinity) - (a.oosExpectancyR ?? -Infinity)
+  )[0];
   const research: string[] = [];
   if (wf) {
     research.push(
       `Walk-forward split at ${wf.splitDate.slice(0, 10)}. ` +
-        (trusted.length
-          ? `${trusted.length} config(s) were positive both in- and out-of-sample, led by ${trusted[0].config.name} (${trusted[0].label}).`
+        (best
+          ? `${trusted.length} config(s) were positive both in- and out-of-sample; best out-of-sample was ${best.config.name} (${best.label}) at ${best.oosExpectancyR?.toFixed(2)}R.`
           : "No config was positive both in- and out-of-sample.")
     );
   }
