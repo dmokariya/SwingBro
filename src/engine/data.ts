@@ -16,8 +16,10 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 // Kite throttles historical-data calls per API key, so a full-universe scan is
 // paced deliberately and retried on a slower second pass. THROTTLE_MS is the
-// floor delay between two outbound requests.
-const THROTTLE_MS = 180;
+// floor delay between two outbound requests: ~3 requests/second, Kite's
+// comfortable ceiling for the historical endpoint. The old 180ms pace (~5.5 rps)
+// reliably tripped rate limits part-way through a 499-symbol scan.
+const THROTTLE_MS = 340;
 const SLOW_THROTTLE_MS = 1400;
 const FAST_RETRIES = 2;
 
@@ -55,6 +57,8 @@ export interface ScanResult {
   gated: number;
   /** Candidates dropped for failing the liquidity floor. */
   liquidityFiltered: number;
+  /** Candidates dropped for failing the confidence floor. */
+  confidenceFiltered: number;
 }
 
 export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
@@ -123,6 +127,11 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
   const candidates: Candidate[] = [];
   let gated = 0;
   let liquidityFiltered = 0;
+  let confidenceFiltered = 0;
+
+  const CONF_RANK: Record<string, number> = { high: 3, medium: 2, low: 1 };
+  const minConf =
+    config.minConfidence === "off" ? 0 : CONF_RANK[config.minConfidence] ?? 0;
 
   for (const inst of NIFTY_500) {
     const candles = candlesBySymbol.get(inst.symbol);
@@ -135,6 +144,12 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
     // Liquidity floor: a signal on an untradeable name is not actionable.
     if (s && s.turnover < minTurnover) {
       liquidityFiltered++;
+      continue;
+    }
+
+    // Confidence floor: the strategy may refuse to act on low-conviction calls.
+    if (minConf > 0 && (CONF_RANK[raw.confidence] ?? 0) < minConf) {
+      confidenceFiltered++;
       continue;
     }
 
@@ -158,8 +173,14 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
         ? candidate.currentPrice - candidate.stopLoss
         : candidate.stopLoss - candidate.currentPrice;
     candidate.riskPerShare = riskPerShare > 0 ? round2(riskPerShare) : undefined;
-    candidate.positionSize =
-      riskPerShare > 0 ? Math.floor(riskBudget / riskPerShare) : undefined;
+    if (riskPerShare > 0) {
+      // Risk-based sizing alone is unbounded: a stop a few paise away from
+      // entry implies a position worth crores on a ₹1L risk budget. Cap the
+      // notional at the capital base so the suggestion is always tradeable.
+      const riskSize = Math.floor(riskBudget / riskPerShare);
+      const notionalSize = Math.floor(CAPITAL / candidate.currentPrice);
+      candidate.positionSize = Math.max(0, Math.min(riskSize, notionalSize));
+    }
 
     const score = scoreCandidate(candidate, config);
     if (score < config.minScore) continue;
@@ -188,9 +209,12 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
     candidates.splice(0, candidates.length, ...selected);
   } else {
     const confOrder: Record<string, number> = { high: 3, medium: 2, low: 1 };
+    // Conflicts sort LAST, not first: they are no-trade rows kept for
+    // transparency, and leading with them pushed actionable signals off the
+    // top of a truncated view.
     candidates.sort((a, b) => {
-      if (a.finalSignal === "CONFLICT" && b.finalSignal !== "CONFLICT") return -1;
-      if (b.finalSignal === "CONFLICT" && a.finalSignal !== "CONFLICT") return 1;
+      if (a.finalSignal === "CONFLICT" && b.finalSignal !== "CONFLICT") return 1;
+      if (b.finalSignal === "CONFLICT" && a.finalSignal !== "CONFLICT") return -1;
       return confOrder[b.confidence] - confOrder[a.confidence];
     });
   }
@@ -204,5 +228,6 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
     context,
     gated,
     liquidityFiltered,
+    confidenceFiltered,
   };
 }

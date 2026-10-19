@@ -73,6 +73,7 @@
   .pnl.pos { color:#00d4aa; font-weight:600; }
   .pnl.neg { color:#ef4444; font-weight:600; }
   .status { font-size:12px; padding:2px 8px; border-radius:4px; font-weight:600; white-space:nowrap; }
+  .status.pending { background:#6b728022; color:#9ca3af; }
   .status.tracking { background:#3b82f622; color:#60a5fa; }
   .status.target_hit { background:#00d4aa22; color:#00d4aa; }
   .status.stop_hit { background:#ef444422; color:#ef4444; }
@@ -284,19 +285,53 @@
 <script>
   const API = "/api";
 
+  // Escape anything interpolated into innerHTML. Candidate reasons, symbols
+  // and engine names all reach the DOM as text; without this, a ticker or
+  // reason string containing markup is executed — stored XSS served straight
+  // from the scanner's own JSON.
+  function esc(v) {
+    return String(v ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   async function api(path, opts = {}) {
     const res = await fetch(API + path, {
       headers: { "Content-Type": "application/json" },
       ...opts
     });
-    return res.json();
+    // A 500/403 used to be parsed as JSON anyway, yielding undefined fields
+    // and a silent blank render. Surface the status instead.
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error((body && body.error) || `${res.status} ${res.statusText}`);
+    }
+    return body;
   }
 
   function showError(msg) {
     const box = document.getElementById("errorBox");
     box.textContent = msg;
     box.style.display = "block";
-    setTimeout(() => box.style.display = "none", 6000);
+    setTimeout(() => box.style.display = "none", 8000);
+  }
+
+  // Keep a button disabled for the duration of an async action and restore its
+  // label in finally — the old doScan/refreshTrades paths skipped the restore
+  // when the fetch threw, wedging the button at "Scanning…" forever.
+  async function withButton(btn, label, fn) {
+    const original = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = label;
+    try {
+      return await fn();
+    } finally {
+      btn.disabled = false;
+      btn.textContent = original;
+    }
   }
 
   function fmt(n) {
@@ -314,7 +349,7 @@
     const p = pct(from, to);
     if (p === null) return "";
     const n = Number(p);
-    return `<span class="delta ${n >= 0 ? "up" : "down"}">${n >= 0 ? "+" : ""}${p}%</span>`;
+    return `<span class="delta ${n >= 0 ? "up" : "down"}">${n >= 0 ? "+" : ""}${esc(p)}%</span>`;
   }
 
   // Weekdays elapsed, matching the trading-day expiry horizon used on the server.
@@ -333,22 +368,24 @@
   }
 
   async function handleAuth() {
-    const res = await api("/auth/url");
-    if (res.error) { showError(res.error); return; }
-    if (res.note) showError(res.note);
-    window.open(res.url, "_blank", "width=520,height=680");
+    try {
+      const res = await api("/auth/url");
+      if (res.note) showError(res.note);
+      window.open(res.url, "_blank", "width=520,height=680");
+    } catch (e) {
+      showError(e.message);
+    }
   }
 
   async function refreshAuth() {
     const btn = document.getElementById("refreshBtn");
-    btn.disabled = true;
-    btn.textContent = "Checking…";
-    try {
-      renderAuth(await api("/status"));
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Check session";
-    }
+    await withButton(btn, "Checking…", async () => {
+      try {
+        renderAuth(await api("/status"));
+      } catch (e) {
+        showError("Session check failed: " + e.message);
+      }
+    });
   }
 
   function renderAuth(s) {
@@ -371,29 +408,27 @@
 
   async function doScan() {
     const btn = document.getElementById("scanBtn");
-    btn.disabled = true;
-    btn.textContent = "Scanning…";
-
-    try {
-      const res = await api("/scan", { method: "POST" });
-      if (res.error) { showError(res.error); return; }
-      await pollScan(res.jobId);
-    } catch (e) {
-      showError("Scan failed: " + e.message);
-    }
-    btn.disabled = false;
-    btn.textContent = "Scan Now";
+    await withButton(btn, "Scanning…", async () => {
+      try {
+        const res = await api("/scan", { method: "POST" });
+        if (res.error) { showError(res.error); return; }
+        await pollScan(res.jobId);
+      } catch (e) {
+        showError("Scan failed: " + e.message);
+        setBanner("error", "Scan failed: " + e.message);
+      }
+    });
   }
 
   // A full-universe scan takes ~90s, so poll the job rather than block.
   async function pollScan(jobId) {
     const started = Date.now();
-    setBanner("running", "Scanning 499 symbols…");
+    setBanner("running", "Scanning…");
 
     const tick = async () => {
       let job;
       try {
-        job = await api("/scan/" + jobId);
+        job = await api("/scan/" + encodeURIComponent(jobId));
       } catch (e) {
         showError("Lost contact with the scan: " + e.message);
         return;
@@ -401,21 +436,22 @@
 
       if (job.state === "running") {
         const secs = Math.round((Date.now() - started) / 1000);
-        setBanner("running", "Scanning 499 symbols… " + secs + "s elapsed");
+        setBanner("running", "Scanning… " + secs + "s elapsed");
         setTimeout(tick, 2000);
         return;
       }
 
       if (job.state === "error") {
-        setBanner("error", "Scan failed: " + job.error);
+        setBanner("error", "Scan failed: " + (job.error || "unknown error"));
         return;
       }
 
       const m = job.meta || {};
+      const universe = m.universe || 0;
       let text = "Scan complete — " + (m.candidateCount ?? 0) + " candidates from " +
         (m.scanned ?? 0) + " symbols in " +
         Math.round((new Date(job.finishedAt) - new Date(job.startedAt)) / 1000) + "s";
-      if (m.rateLimited || (m.scanned && m.scanned < 450)) {
+      if (m.rateLimited || (universe && m.scanned < universe * 0.9)) {
         text += " (partial — Kite rate limits history requests)";
       }
       setBanner("done", text);
@@ -438,6 +474,7 @@
     const tbody = document.getElementById("tbody");
     const candidates = data.candidates || [];
     const meta = data.meta || {};
+    const universe = meta.universe || candidates.length || 499;
 
     document.getElementById("candidateCount").textContent = candidates.length;
     document.getElementById("buyCount").textContent = candidates.filter(c => c.finalSignal === "BUY").length;
@@ -446,11 +483,11 @@
     document.getElementById("lastScan").textContent = meta.scannedAt
       ? new Date(meta.scannedAt).toLocaleTimeString()
       : "-";
-    document.getElementById("coverage").textContent = meta.scanned ? meta.scanned + "/499" : "-";
+    document.getElementById("coverage").textContent = meta.scanned ? meta.scanned + "/" + universe : "-";
 
-    if (meta.rateLimited || (meta.scanned && meta.scanned < 450)) {
+    if (meta.rateLimited || (meta.scanned && universe && meta.scanned < universe * 0.9)) {
       showError(
-        "Partial scan: " + (meta.scanned || 0) + "/499 symbols loaded" +
+        "Partial scan: " + (meta.scanned || 0) + "/" + universe + " symbols loaded" +
         (meta.failed ? ", " + meta.failed + " missed" : "") +
         ". Kite rate-limits bulk history requests; rerun to fill the gaps."
       );
@@ -463,26 +500,26 @@
 
     tbody.innerHTML = candidates.map(c => {
       const isConflict = c.finalSignal === "CONFLICT";
-      const signalClass = isConflict ? "signal-conflict" : "signal-" + c.finalSignal.toLowerCase();
+      const signalClass = isConflict ? "signal-conflict" : "signal-" + esc(c.finalSignal.toLowerCase());
       const signalText = isConflict ? "CONFLICT" : c.finalSignal;
-      const confClass = "conf-" + c.confidence;
-      const engines = c.signals
-        .map(s => '<span class="' + s.signal.toLowerCase() +
-                  '" title="' + s.reason.replace(/"/g, "&quot;") + '">' +
-                  s.engine + ' <b>w' + (s.weight ?? 0).toFixed(1) + '</b></span>')
+      const confClass = "conf-" + esc(c.confidence);
+      const engines = (c.signals || [])
+        .map(s => '<span class="' + esc(s.signal.toLowerCase()) +
+                  '" title="' + esc(s.reason) + '">' +
+                  esc(s.engine) + ' <b>w' + Number(s.weight ?? 0).toFixed(1) + '</b></span>')
         .join("");
-      const reasons = c.signals
-        .map(s => '<div class="reason">' + s.engine + ": " + s.reason + "</div>")
+      const reasons = (c.signals || [])
+        .map(s => '<div class="reason">' + esc(s.engine) + ": " + esc(s.reason) + "</div>")
         .join("");
 
       const agree = c.agreeCount ?? 0;
-      const total = c.totalEngines ?? c.signals.length;
+      const total = c.totalEngines ?? (c.signals || []).length;
       const agreeClass = "agree a" + (agree >= 3 ? 3 : agree === 2 ? 2 : 1);
 
       // Surface the weighting when it decided the call, so a 1-vote BUY does not
       // look identical to a 4-vote one.
-      const weightInfo = c.signals
-        .map(s => `${s.engine} ${s.signal} (w${(s.weight ?? 0).toFixed(1)})`)
+      const weightInfo = (c.signals || [])
+        .map(s => `${esc(s.engine)} ${esc(s.signal)} (w${Number(s.weight ?? 0).toFixed(1)})`)
         .join(" vs ");
       const agreeTitle = c.resolvedByWeight
         ? weightInfo + " — weight decided this, votes were tied"
@@ -490,21 +527,21 @@
 
       const main = `
         <tr>
-          <td style="font-weight:600">${c.symbol}</td>
-          <td class="${signalClass}">${signalText}${c.resolvedByWeight ? ' <span class="wtag" title="Votes tied; higher-weight engine decided">w</span>' : ""}</td>
-          <td class="${agreeClass}" title="${agreeTitle}">${agree}/${total}</td>
+          <td style="font-weight:600">${esc(c.symbol)}</td>
+          <td class="${signalClass}">${esc(signalText)}${c.resolvedByWeight ? ' <span class="wtag" title="Votes tied; higher-weight engine decided">w</span>' : ""}</td>
+          <td class="${agreeClass}" title="${esc(agreeTitle)}">${agree}/${total}</td>
           <td>${fmt(c.currentPrice)}</td>
           <td>${c.targetPrice ? fmt(c.targetPrice) + ' ' + deltaSpan(c.currentPrice, c.targetPrice) : "-"}</td>
           <td>${c.stopLoss ? fmt(c.stopLoss) + ' ' + deltaSpan(c.currentPrice, c.stopLoss) : "-"}</td>
           <td>${c.durationDays ? c.durationDays + "d" : "-"}</td>
-          <td><span class="${confClass}">${c.confidence}</span></td>
+          <td><span class="${confClass}">${esc(c.confidence)}</span></td>
           <td class="engine-list">${engines}</td>
         </tr>`;
 
       const detail = isConflict
         ? '<tr class="detail-row"><td colspan="9">' +
-            '<div>Buy ' + c.signals.filter(s => s.signal === "BUY").length +
-            " vs Sell " + c.signals.filter(s => s.signal === "SELL").length + " — engines disagree, treat as no-trade</div>" +
+            '<div>Buy ' + (c.signals || []).filter(s => s.signal === "BUY").length +
+            " vs Sell " + (c.signals || []).filter(s => s.signal === "SELL").length + " — engines disagree, treat as no-trade</div>" +
             reasons +
           "</td></tr>"
         : "";
@@ -533,9 +570,9 @@
     }
 
     // Open trades first, then most recently closed.
-    const order = { tracking: 0, target_hit: 1, stop_hit: 2, expired: 3 };
+    const order = { pending: 0, tracking: 1, target_hit: 2, stop_hit: 3, expired: 4 };
     const sorted = [...trades].sort(
-      (a, b) => (order[a.status] - order[b.status]) ||
+      (a, b) => ((order[a.status] ?? 9) - (order[b.status] ?? 9)) ||
         new Date(b.entryAt) - new Date(a.entryAt)
     );
 
@@ -546,35 +583,33 @@
       const pnlText = pnl == null ? "-" : (pnl >= 0 ? "+" : "") + pnl.toFixed(2) + "%";
       const daysOpen = Math.max(0, tradingDaysBetween(new Date(t.entryAt), new Date(now)));
       const dirClass = t.direction === "BUY" ? "signal-buy" : "signal-sell";
+      const statusLabel = t.status === "pending" ? "awaiting fill" : t.status.replace("_", " ");
 
       return `
         <tr>
-          <td style="font-weight:600">${t.symbol}</td>
-          <td class="${dirClass}">${t.direction}</td>
+          <td style="font-weight:600">${esc(t.symbol)}</td>
+          <td class="${dirClass}">${esc(t.direction)}</td>
           <td>${fmt(t.entryPrice)}</td>
           <td>${t.lastPrice == null ? "-" : fmt(t.lastPrice)}</td>
           <td class="${pnlClass}">${pnlText}</td>
           <td>${fmt(t.targetPrice)}</td>
           <td>${fmt(t.stopLoss)}</td>
           <td>${daysOpen}d / ${t.durationDays}d</td>
-          <td><span class="status ${t.status}">${t.status.replace("_", " ")}</span></td>
+          <td><span class="status ${esc(t.status)}">${esc(statusLabel)}</span></td>
         </tr>`;
     }).join("");
   }
 
   async function refreshTrades() {
     const btn = document.getElementById("refreshTrades");
-    btn.disabled = true;
-    btn.textContent = "Refreshing…";
-    try {
-      const res = await api("/trades/refresh", { method: "POST" });
-      if (res.error) { showError(res.error); return; }
-      renderTrades(res);
-    } catch (e) {
-      showError("Refresh failed: " + e.message);
-    }
-    btn.disabled = false;
-    btn.textContent = "Refresh prices";
+    await withButton(btn, "Refreshing…", async () => {
+      try {
+        const res = await api("/trades/refresh", { method: "POST" });
+        renderTrades(res);
+      } catch (e) {
+        showError("Refresh failed: " + e.message);
+      }
+    });
   }
 
   function bucketCell(b) {
@@ -585,7 +620,7 @@
     const pnlClass = b.avgPnlPct == null ? "" : b.avgPnlPct >= 0 ? "pnl pos" : "pnl neg";
     return `<tr>
       <td class="engine-list"></td>
-      <td style="font-weight:600">${b.key}</td>
+      <td style="font-weight:600">${esc(b.key)}</td>
       <td>${b.trades}</td>
       <td>${b.resolved}</td>
       <td>${wr}</td>
@@ -608,9 +643,9 @@
       o.totalR == null ? "-" : (o.totalR >= 0 ? "+" : "") + o.totalR.toFixed(2) + "R";
 
     const rows = [];
-    const push = (group, buckets) => buckets.forEach(b => rows.push(bucketCell(b).replace(
+    const push = (group, buckets) => (buckets || []).forEach(b => rows.push(bucketCell(b).replace(
       '<td class="engine-list"></td>',
-      `<td class="engine-list"><b>${group}</b></td>`
+      `<td class="engine-list"><b>${esc(group)}</b></td>`
     )));
     push("ENGINE", card.byEngine || []);
     push("DIR", card.byDirection || []);
@@ -629,22 +664,22 @@
 
     if (job && job.state === "running") {
       const p = job.progress;
-      status.textContent = p ? `running… ${p.done}/${p.total} (${p.symbol})` : "starting…";
+      status.textContent = p ? `running… ${p.done}/${p.total} (${esc(p.symbol)})` : "starting…";
       document.getElementById("btBtn").disabled = true;
     } else {
       document.getElementById("btBtn").disabled = false;
-      status.textContent = job && job.state === "error" ? "error: " + job.error : "";
+      status.textContent = job && job.state === "error" ? "error: " + (job.error || "") : "";
     }
 
     const rows = [];
     const push = (group, buckets) => (buckets || []).forEach(b => rows.push(bucketCell(b).replace(
       '<td class="engine-list"></td>',
-      `<td class="engine-list"><b>${group}</b></td>`
+      `<td class="engine-list"><b>${esc(group)}</b></td>`
     )));
 
     if (report) {
       status.textContent =
-        `last: ${report.trades} trades / ${report.symbols} symbols, entry ${report.entry}` +
+        `last: ${report.trades} trades / ${report.symbols} symbols, entry ${esc(report.entry)}` +
         (job && job.state === "running" ? " (running…)" : "");
       push("OVERALL", [report.scorecard.overall]);
       push("ENGINE", report.scorecard.byEngine);
@@ -657,26 +692,40 @@
   }
 
   async function runBacktest() {
-    const limit = Number(document.getElementById("btLimit").value) || 100;
-    try {
-      const res = await api("/backtest", { method: "POST", body: JSON.stringify({ limit }) });
-      if (res.error) { showError(res.error); return; }
-      pollBacktest();
-    } catch (e) {
-      showError("Backtest failed: " + e.message);
-    }
+    const btn = document.getElementById("btBtn");
+    await withButton(btn, "Starting…", async () => {
+      const limit = Number(document.getElementById("btLimit").value) || 100;
+      try {
+        const res = await api("/backtest", { method: "POST", body: JSON.stringify({ limit }) });
+        if (res.error) { showError(res.error); return; }
+        pollBacktest();
+      } catch (e) {
+        showError("Backtest failed: " + e.message);
+      }
+    });
   }
 
   async function pollBacktest() {
-    const payload = await api("/backtest");
-    renderBacktest(payload);
-    if (payload.job && payload.job.state === "running") {
-      setTimeout(pollBacktest, 3000);
+    try {
+      const payload = await api("/backtest");
+      renderBacktest(payload);
+      if (payload.job && payload.job.state === "running") {
+        setTimeout(pollBacktest, 3000);
+      }
+    } catch (e) {
+      showError("Lost contact with the backtest: " + e.message);
     }
   }
 
-  async function loadScorecard() {
-    try { renderScorecard(await api("/scorecard")); } catch {}
+  // Each section loads independently: one failing endpoint (or one corrupt
+  // payload) used to abort loadSaved at the first throw, leaving every later
+  // section stuck on stale or empty data.
+  async function safe(label, fn) {
+    try {
+      await fn();
+    } catch (e) {
+      console.error(label + " failed:", e);
+    }
   }
 
   function signed(n, unit) {
@@ -699,13 +748,13 @@
   function renderBriefing(b) {
     document.getElementById("briefHeadline").textContent = b.headline || "";
     document.getElementById("briefSections").innerHTML = (b.sections || []).map(s =>
-      `<div class="brief-section"><h3>${s.title}</h3>` +
-      s.lines.map(l => `<p>${l}</p>`).join("") + "</div>"
+      `<div class="brief-section"><h3>${esc(s.title)}</h3>` +
+      (s.lines || []).map(l => `<p>${esc(l)}</p>`).join("") + "</div>"
     ).join("");
   }
 
   async function loadBriefing() {
-    try { renderBriefing(await api("/briefing")); } catch {}
+    await safe("briefing", async () => renderBriefing(await api("/briefing")));
   }
 
   function renderResearch(sweepPayload, wf) {
@@ -713,10 +762,10 @@
     document.getElementById("sweepRows").innerHTML = sweep.length
       ? sweep.slice(0, 40).map(r =>
           `<tr>
-            <td style="font-weight:600">${r.config.name}</td>
-            <td>${r.config.stopMultiple}x</td>
-            <td>${r.config.targetMultiple}x</td>
-            <td>${r.config.topNPerDay}</td>
+            <td style="font-weight:600">${esc(r.config.name)}</td>
+            <td>${esc(r.config.stopMultiple)}x</td>
+            <td>${esc(r.config.targetMultiple)}x</td>
+            <td>${esc(r.config.topNPerDay)}</td>
             <td>${r.trades}</td>
             <td>${r.winRate == null ? "-" : Math.round(r.winRate) + "%"}</td>
             <td class="${r.avgPnlPct >= 0 ? "pnl pos" : "pnl neg"}">${pctOrDash(r.avgPnlPct)}</td>
@@ -732,41 +781,42 @@
       body.innerHTML = '<tr><td colspan="8" class="empty">No walk-forward run yet</td></tr>';
       return;
     }
-    const trusted = wf.rows.filter(r => r.trusted);
-    summary.innerHTML =
-      `Split ${wf.splitDate.slice(0, 10)} · selected <b>${wf.selectedConfig.name}</b> · ` +
-      (trusted.length
-        ? `<span class="signal-buy">${trusted.length} config(s) positive IS &amp; OOS</span>`
-        : "nothing positive out-of-sample");
+    // Selection is in-sample only; the OOS column is a held-out check, shown
+    // but never ranked on. Label it so the distinction is visible.
+    const selectedRow = wf.rows.find(r => r.config.name === wf.selectedConfig?.name);
+    summary.textContent =
+      `Split ${String(wf.splitDate).slice(0, 10)} · selected ${wf.selectedConfig?.name} on in-sample expectancy` +
+      (selectedRow ? ` (${signed(selectedRow.isExpectancyR, "R")} IS → ${signed(selectedRow.oosExpectancyR, "R")} OOS, a check not a ranking)` : "");
     body.innerHTML = wf.rows.slice(0, 40).map(r =>
-      `<tr>
-        <td style="font-weight:600">${r.config.name}</td>
-        <td class="engine-list">${r.label}</td>
+      `<tr${r.config.name === wf.selectedConfig?.name ? ' style="outline:1px solid #00d4aa55"' : ""}>
+        <td style="font-weight:600">${esc(r.config.name)}</td>
+        <td class="engine-list">${esc(r.label)}</td>
         <td>${r.isTrades}</td>
         <td>${signed(r.isExpectancyR, "R")}</td>
         <td>${r.oosTrades}</td>
         <td>${r.oosWinRate == null ? "-" : Math.round(r.oosWinRate) + "%"}</td>
         <td class="${r.oosExpectancyR >= 0 ? "pnl pos" : "pnl neg"}">${signed(r.oosExpectancyR, "R")}</td>
-        <td>${r.trusted ? '<span class="signal-buy">yes</span>' : "-"}</td>
+        <td>${r.trusted ? '<span class="signal-buy">IS+</span>' : "-"}</td>
       </tr>`).join("");
   }
 
   async function loadResearch() {
-    try { renderResearch(await api("/sweep"), await api("/walkforward")); } catch {}
+    await safe("research", async () => renderResearch(await api("/sweep"), await api("/walkforward")));
   }
 
   async function loadSaved() {
-    try {
-      render(await api("/candidates"));
-      renderTrades(await api("/trades"));
-      renderAuth(await api("/status"));
-      await loadScorecard();
-      renderBacktest(await api("/backtest"));
-      await loadResearch();
-      if (document.getElementById("view-today").style.display !== "none") {
-        await loadBriefing();
-      }
-    } catch {}
+    await safe("candidates", async () => render(await api("/candidates")));
+    await safe("trades", async () => renderTrades(await api("/trades")));
+    await safe("status", async () => renderAuth(await api("/status")));
+    await safe("scorecard", async () => {
+      const card = await api("/scorecard");
+      renderScorecard(card);
+    });
+    await safe("backtest", async () => renderBacktest(await api("/backtest")));
+    await loadResearch();
+    if (document.getElementById("view-today").style.display !== "none") {
+      await loadBriefing();
+    }
   }
 
   loadSaved();

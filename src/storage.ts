@@ -2,7 +2,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "path";
 
 // All persistent state lives in one directory. Files may hold an access token,
-// so writes are 0600 and the parent directory is created lazily.
+// so writes are 0600, the directory is created 0700, and a corrupt JSON file is
+// quarantined (renamed) rather than silently replaced by the fallback — the old
+// behaviour discarded the corrupt bytes before anyone could inspect them, and
+// the next write permanently destroyed whatever history they held.
 export const DATA_DIR = join(process.env.HOME || "/tmp", ".swingbro");
 
 export function dataFile(name: string): string {
@@ -11,16 +14,30 @@ export function dataFile(name: string): string {
 
 export function readJson<T>(file: string, fallback: T): T {
   if (!existsSync(file)) return fallback;
+  let raw: string;
   try {
-    return JSON.parse(readFileSync(file, "utf-8")) as T;
+    raw = readFileSync(file, "utf-8");
   } catch {
+    return fallback;
+  }
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    // Quarantine for post-mortem instead of deleting: a truncated ledger or
+    // candidates file is a bug worth diagnosing, not noise to discard.
+    try {
+      renameSync(file, `${file}.corrupt-${Date.now()}`);
+      console.error(`Corrupt JSON in ${file}; quarantined alongside it.`);
+    } catch {
+      /* fall through: the fallback is all we can do */
+    }
     return fallback;
   }
 }
 
 export function writeJson(file: string, data: unknown): void {
   const dir = dirname(file);
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
 
   // Write to a temp file and rename, so a crash mid-write can never leave a
   // truncated JSON file that then fails to parse on the next read.

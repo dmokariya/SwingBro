@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Candle, Candidate } from "../engine/signals.js";
 import { simulateSymbol } from "./simulate.js";
+import { applyCosts } from "../costs.js";
 
 function candle(close: number, over: Partial<Candle> = {}): Candle {
   return {
@@ -59,8 +60,14 @@ test("next-open entry and intrabar target hit", () => {
   assert.equal(t.entryPrice, 101); // next bar's open
   assert.equal(t.outcome, "target_hit");
   assert.equal(t.exitPrice, 110);
-  assert.ok(Math.abs(t.pnlPct - ((110 - 101) / 101) * 100) < 1e-9);
-  assert.ok(Math.abs(t.rMultiple - 1.5) < 1e-9); // +8.91% on 5.94% risk
+  const gross = ((110 - 101) / 101) * 100;
+  assert.ok(Math.abs(t.pnlPctGross - gross) < 1e-9);
+  // Costs must be deducted, so the reported pnlPct is strictly smaller.
+  assert.ok(t.pnlPct < gross);
+  assert.ok(Math.abs(t.pnlPct - applyCosts(gross)) < 1e-9);
+  // R is measured off the net return, so it too reflects the friction paid.
+  const riskPct = ((101 - 95) / 101) * 100;
+  assert.ok(Math.abs(t.rMultiple - applyCosts(gross) / riskPct) < 1e-9);
 });
 
 test("stop is assumed first when a bar spans both levels", () => {
@@ -117,4 +124,36 @@ test("close entry mode fills at the signal bar's close", () => {
   assert.equal(trades.length, 1);
   assert.equal(trades[0].entryPrice, 100);
   assert.equal(trades[0].outcome, "target_hit");
+});
+
+test("a next-open fill that gaps past the stop never books the stop as a win", () => {
+  const candles = baseCandles();
+  // Signal on bar 60; the fill bar (61) opens far below the stop of 95. Naive
+  // touch logic would exit at the stop (95) from an entry of 90 — a phantom
+  // +5.5% win. The honest fill is the open itself, so pnl is flat.
+  candles[61] = candle(90, { date: 61, open: 90, high: 92, low: 88 });
+
+  const trades = simulateSymbol("X", candles, { signalFn: once(candidate()) });
+  assert.equal(trades.length, 1);
+  const t = trades[0];
+  assert.equal(t.entryPrice, 90);
+  assert.equal(t.outcome, "stop_hit");
+  assert.equal(t.exitPrice, 90); // filled at the gap open, not the stale stop
+  assert.ok(Math.abs(t.pnlPctGross) < 1e-9); // flat, not the phantom +5.5%
+  assert.ok(Math.abs(t.rMultiple) < 1e-9);
+});
+
+test("a next-open fill that gaps past the target exits at the open, never better", () => {
+  const candles = baseCandles();
+  candles[61] = candle(130, { date: 61, open: 130, high: 132, low: 129 });
+
+  const trades = simulateSymbol("X", candles, { signalFn: once(candidate()) });
+  assert.equal(trades.length, 1);
+  const t = trades[0];
+  assert.equal(t.entryPrice, 130);
+  assert.equal(t.outcome, "target_hit");
+  // Filled at the gap open, so we transact at 130 — booking the 110 target
+  // would invent a loss from an entry that already sits above it.
+  assert.equal(t.exitPrice, 130);
+  assert.equal(t.pnlPctGross, 0);
 });

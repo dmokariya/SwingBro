@@ -93,4 +93,19 @@ test("durationBucket boundaries", () => {
   assert.equal(durationBucket(5), "3-5d");
   assert.equal(durationBucket(6), "6-10d");
   assert.equal(durationBucket(10), "6-10d");
+  // Above the old unbounded bucket, which lumped 11+ days into "6-10d".
+  assert.equal(durationBucket(11), "11d+");
+  assert.equal(durationBucket(30), "11d+");
+});
+
+test("flats are counted separately from losses", () => {
+  const b = computeBucket("all", [
+    resolved({ id: "w", pnlPct: 5 }),
+    resolved({ id: "f", pnlPct: 0 }),
+    resolved({ id: "l", pnlPct: -5, status: "stop_hit" }),
+  ]);
+  assert.equal(b.wins, 1);
+  assert.equal(b.flats, 1);
+  assert.equal(b.losses, 1);
+  assert.equal(b.resolved, 3);
 });

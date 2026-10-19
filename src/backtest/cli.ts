@@ -29,13 +29,38 @@ const ENGINE_VARIANTS: EngineWeights[] = [
 
 // Default grid for sweep / walk-forward. Kept coarse but spanning the axes that
 // move expectancy most: which engines, how wide the stop, how far the target,
-// and how selective per day.
+// how selective per day, and how deep into the book (topN) we reach.
 const DEFAULT_GRID: Grid = {
   engines: ENGINE_VARIANTS,
   stopMultiple: [1, 1.5, 2],
   targetMultiple: [1, 1.5, 2],
-  topNPerDay: [0, 5],
+  topNPerDay: [0, 5, 10],
 };
+
+/**
+ * Deterministic pseudo-random sample of the universe, seeded per run.
+ *
+ * The old default took `NIFTY_500.slice(0, limit)` — the first 50 symbols in
+ * alphabetical order, i.e. a chunk of A–C heavyweights with no statistical
+ * relationship to the full list. A seeded shuffle makes the sample
+ * reproducible across runs while actually resembling the universe.
+ */
+export function sampleInstruments(limit: number, seed = 42): BacktestInstrument[] {
+  const shuffled = [...NIFTY_500];
+  // mulberry32: tiny deterministic PRNG.
+  let s = seed >>> 0;
+  const next = () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(next() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled.slice(0, limit).map((i) => ({ symbol: i.symbol, token: i.token }));
+}
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -75,12 +100,19 @@ async function main() {
   const entry = arg("entry") === "close" ? "close" : "nextOpen";
   const noCache = flag("no-cache");
 
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+    console.error("Invalid --from/--to; expected YYYY-MM-DD.");
+    process.exit(1);
+  }
+
   const wanted = arg("symbols")?.split(",").map((s) => s.trim().toUpperCase());
-  const instruments: BacktestInstrument[] = NIFTY_500.filter(
-    (i) => !wanted || wanted.includes(i.symbol)
-  )
-    .slice(0, limit)
-    .map((i) => ({ symbol: i.symbol, token: i.token }));
+  // An explicit --symbols list is respected as-is; the default sample is a
+  // seeded shuffle of the whole universe, not the alphabetical head.
+  const instruments: BacktestInstrument[] = wanted
+    ? NIFTY_500.filter((i) => wanted.includes(i.symbol))
+        .slice(0, limit)
+        .map((i) => ({ symbol: i.symbol, token: i.token }))
+    : sampleInstruments(limit, Number(arg("seed")) || 42);
 
   console.log(
     `Loading ${instruments.length} symbols ${from.toISOString().slice(0, 10)}..${to
@@ -90,7 +122,7 @@ async function main() {
 
   let last = 0;
   const load = async (symbol: string, token: number) => {
-    const wait = Math.max(0, last + 250 - Date.now());
+    const wait = Math.max(0, last + 340 - Date.now());
     if (wait) await sleep(wait);
     last = Date.now();
     return loadDailyHistory(tokens, token, from, to, { noCache });

@@ -19,7 +19,7 @@ import {
 } from "../backtest/job.js";
 import type { WalkForwardResult, SweepRow } from "../backtest/research.js";
 import { buildBriefing } from "./briefing.js";
-import { checkAuth, getAuthState } from "../auth/watcher.js";
+import { checkAuth } from "../auth/watcher.js";
 import {
   loadTrades,
   recordCandidates,
@@ -103,8 +103,25 @@ export interface ScanJob {
   error: string | null;
 }
 
-// Only the most recent job is addressable; older ids report the current state.
+// Recent jobs by id, so a poll after a restart or a second scan completes
+// still resolves instead of falling through to "the current job, whatever that
+// happens to be". Bounded: old jobs fall out of the map.
+const MAX_JOB_HISTORY = 20;
+const jobsById = new Map<string, ScanJob>();
 let currentJob: ScanJob | null = null;
+
+function rememberJob(job: ScanJob) {
+  jobsById.set(job.id, job);
+  currentJob = job;
+  if (jobsById.size > MAX_JOB_HISTORY) {
+    const oldest = jobsById.keys().next().value;
+    if (oldest !== undefined) jobsById.delete(oldest);
+  }
+}
+
+export function getScanJob(id: string): ScanJob | null {
+  return jobsById.get(id) ?? null;
+}
 
 function startScan(trigger: string): ScanJob {
   const job: ScanJob = {
@@ -116,7 +133,7 @@ function startScan(trigger: string): ScanJob {
     meta: null,
     error: null,
   };
-  currentJob = job;
+  rememberJob(job);
   return job;
 }
 
@@ -147,8 +164,8 @@ async function runScanJob(job: ScanJob) {
     saveScanMeta(meta);
     appendHistory({ scannedAt, count: candidates.length, scanned, failed, trigger: job.trigger });
 
-    const trades = recordCandidates(candidates);
-    const openTrades = trades.filter((t) => t.status === "tracking").length;
+    const trades = await recordCandidates(candidates);
+    const openTrades = trades.filter((t) => t.status === "tracking" || t.status === "pending").length;
 
     // Re-price open trades so the tracker reflects the latest bar. A failure here
     // must not invalidate a scan that already succeeded.
@@ -191,6 +208,33 @@ export async function launchScan(trigger: string): Promise<ScanJob> {
 
 const router = Router();
 
+/**
+ * Async errors used to vanish: an Express 4 handler that returns a rejected
+ * promise is NOT caught by the framework, so `await checkAuth()` throwing left
+ * the request hanging and, with an unhandledRejection listener absent, could
+ * take the process down. Every async route goes through this wrapper.
+ */
+function route(fn: (req: any, res: any) => Promise<unknown> | unknown) {
+  return (req: any, res: any) => {
+    try {
+      const out = fn(req, res);
+      if (out && typeof (out as Promise<unknown>).catch === "function") {
+        (out as Promise<unknown>).catch((e) => {
+          console.error(`Unhandled route error on ${req.method} ${req.path}:`, e);
+          if (!res.headersSent) {
+            res.status(500).json({ error: e instanceof Error ? e.message : "Internal error" });
+          }
+        });
+      }
+    } catch (e) {
+      console.error(`Route error on ${req.method} ${req.path}:`, e);
+      if (!res.headersSent) {
+        res.status(500).json({ error: e instanceof Error ? e.message : "Internal error" });
+      }
+    }
+  };
+}
+
 router.get("/candidates", (_req, res) => {
   res.json({ candidates: loadCandidates(), meta: loadScanMeta() });
 });
@@ -201,32 +245,36 @@ router.get("/history", (_req, res) => {
 
 // A full-universe scan takes ~90s, well past a comfortable request timeout, so
 // the job is detached and the client polls for completion.
-router.post("/scan", async (_req, res) => {
-  if (scanInFlight) {
-    return res.json({ error: "A scan is already running.", job: currentJob });
-  }
+router.post(
+  "/scan",
+  route(async (_req, res) => {
+    if (scanInFlight) {
+      return res.json({ error: "A scan is already running.", job: currentJob });
+    }
 
-  const auth = await checkAuth();
-  if (!auth.authenticated) {
-    return res.json({ error: auth.message });
-  }
+    const auth = await checkAuth();
+    if (!auth.authenticated) {
+      return res.json({ error: auth.message });
+    }
 
-  const job = await launchScan("manual");
-  res.json({ jobId: job.id, state: job.state, startedAt: job.startedAt });
-});
+    const job = await launchScan("manual");
+    res.json({ jobId: job.id, state: job.state, startedAt: job.startedAt });
+  })
+);
 
-router.get("/scan/:id", (_req, res) => {
-  if (!currentJob) {
-    return res.json({ state: "idle" });
+router.get("/scan/:id", (req, res) => {
+  const job = getScanJob(String(req.params.id));
+  if (!job) {
+    return res.json({ state: "idle", error: "Unknown scan id (it may predate a restart)." });
   }
   res.json({
-    jobId: currentJob.id,
-    state: currentJob.state,
-    startedAt: currentJob.startedAt,
-    finishedAt: currentJob.finishedAt,
-    trigger: currentJob.trigger,
-    meta: currentJob.meta,
-    error: currentJob.error,
+    jobId: job.id,
+    state: job.state,
+    startedAt: job.startedAt,
+    finishedAt: job.finishedAt,
+    trigger: job.trigger,
+    meta: job.meta,
+    error: job.error,
   });
 });
 
@@ -248,7 +296,7 @@ router.get("/backtest", (_req, res) => {
 
 router.post("/backtest", (req, res) => {
   const job = launchBacktest(req.body || {});
-  res.json({ jobId: job.id, state: job.state, startedAt: job.startedAt });
+  res.json({ jobId: job.id, state: job.state, startedAt: job.startedAt, error: job.error });
 });
 
 // Saved research artefacts from the sweep / walk-forward CLI runs.
@@ -261,46 +309,48 @@ router.get("/walkforward", (_req, res) => {
 });
 
 // Plain-English briefing: what happened today and what to expect.
-router.get("/briefing", async (_req, res) => {
-  const auth = await checkAuth();
-  const trades = loadTrades();
-  res.json(
-    buildBriefing({
-      auth: {
-        authenticated: auth.authenticated,
-        message: auth.message,
-        source: auth.source,
-        userId: auth.userId,
-        expiresAt: auth.expiresAt,
-      },
-      scan: loadScanMeta(),
-      candidates: loadCandidates(),
-      trades,
-      summary: summarize(trades),
-      scorecard: buildScorecard(trades),
-      walkforward: readJson<WalkForwardResult | null>(WF_FILE, null),
-      report: loadBacktestReport(),
-    })
-  );
-});
+router.get(
+  "/briefing",
+  route(async (_req, res) => {
+    const auth = await checkAuth();
+    const trades = loadTrades();
+    res.json(
+      buildBriefing({
+        auth: {
+          authenticated: auth.authenticated,
+          message: auth.message,
+          source: auth.source,
+          userId: auth.userId,
+          expiresAt: auth.expiresAt,
+        },
+        scan: loadScanMeta(),
+        candidates: loadCandidates(),
+        trades,
+        summary: summarize(trades),
+        scorecard: buildScorecard(trades),
+        walkforward: readJson<WalkForwardResult | null>(WF_FILE, null),
+        report: loadBacktestReport(),
+      })
+    );
+  })
+);
 
-router.post("/trades/refresh", async (_req, res) => {
-  const auth = await checkAuth();
-  if (!auth.authenticated) {
-    return res.json({ error: auth.message });
-  }
-  const tokens = loadTokens();
-  if (!tokens?.access_token) {
-    return res.json({ error: "No token available." });
-  }
-  try {
+router.post(
+  "/trades/refresh",
+  route(async (_req, res) => {
+    const auth = await checkAuth();
+    if (!auth.authenticated) {
+      return res.json({ error: auth.message });
+    }
+    const tokens = loadTokens();
+    if (!tokens?.access_token) {
+      return res.json({ error: "No token available." });
+    }
     const { updated, failed } = await refreshPrices(tokens);
     const trades = loadTrades();
     res.json({ trades, summary: summarize(trades), updated, failed });
-  } catch (e) {
-    res.json({ error: e instanceof Error ? e.message : "Refresh failed" });
-  }
-});
+  })
+);
 
 router.get("/auth/url", (_req, res) => {
   if (!getApiKey()) {
@@ -309,49 +359,60 @@ router.get("/auth/url", (_req, res) => {
   res.json({ url: generateAuthUrl(), note: "Kite redirects to whatever URL is registered for this API key." });
 });
 
-router.post("/auth/adopt", async (_req, res) => {
-  await checkAuth();
-  const state = getAuthState();
-  res.json(state);
-});
+router.post(
+  "/auth/adopt",
+  route(async (_req, res) => {
+    const state = await checkAuth();
+    res.json(state);
+  })
+);
 
-router.get("/auth/callback", async (req, res) => {
-  const { request_token, status } = req.query as Record<string, string>;
-  if (!request_token) return res.send("Missing request_token.");
-  if (status === "error") return res.send("Login failed. Try again.");
+router.get(
+  "/auth/callback",
+  route(async (req, res) => {
+    const { request_token, status } = req.query as Record<string, string>;
+    if (!request_token) return res.send("Missing request_token.");
+    if (status === "error") return res.send("Login failed. Try again.");
 
-  try {
-    const tokens = await exchangeToken(request_token);
-    saveTokens(tokens);
-    await checkAuth();
-    res.send(
-      `<html><body style="font-family:system-ui;background:#0a0a0f;color:#00d4aa;padding:40px">
+    try {
+      const tokens = await exchangeToken(request_token);
+      saveTokens(tokens);
+      await checkAuth();
+      res.send(
+        `<html><body style="font-family:system-ui;background:#0a0a0f;color:#00d4aa;padding:40px">
        <h2>Connected.</h2>
        <p style="color:#888">You can close this tab.</p></body></html>`
-    );
-  } catch (e) {
-    const message = e instanceof Error ? e.message : "Login failed";
-    res.send(
-      `<html><body style="font-family:system-ui;padding:40px">
-      <h2 style="color:#ef4444">Failed: ${message}</h2></body></html>`
-    );
-  }
-});
+      );
+    } catch (e) {
+      // The failure message comes from Kite and is echoed back; escape it so a
+      // crafted error string cannot inject markup into this page.
+      const message = e instanceof Error ? e.message : "Login failed";
+      const safe = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      res.send(
+        `<html><body style="font-family:system-ui;padding:40px">
+      <h2 style="color:#ef4444">Failed: ${safe}</h2></body></html>`
+      );
+    }
+  })
+);
 
-router.get("/status", async (_req, res) => {
-  const auth = await checkAuth();
-  const trades = loadTrades();
-  res.json({
-    ...auth,
-    apiKeyConfigured: !!getApiKey(),
-    tokenOnDisk: isTokenLive(loadTokens()),
-    scanning: scanInFlight,
-    scanState: currentJob?.state ?? "idle",
-    candidateCount: loadCandidates().length,
-    lastScan: loadScanMeta()?.scannedAt ?? null,
-    universe: UNIVERSE,
-    tradeSummary: summarize(trades),
-  });
-});
+router.get(
+  "/status",
+  route(async (_req, res) => {
+    const auth = await checkAuth();
+    const trades = loadTrades();
+    res.json({
+      ...auth,
+      apiKeyConfigured: !!getApiKey(),
+      tokenOnDisk: isTokenLive(loadTokens()),
+      scanning: scanInFlight,
+      scanState: currentJob?.state ?? "idle",
+      candidateCount: loadCandidates().length,
+      lastScan: loadScanMeta()?.scannedAt ?? null,
+      universe: UNIVERSE,
+      tradeSummary: summarize(trades),
+    });
+  })
+);
 
 export default router;

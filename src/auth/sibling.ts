@@ -60,10 +60,14 @@ function readBorrowed(source: BorrowSource, apiKey: string): KiteTokens | null {
   const accessToken = pick(parsed, source.token);
   if (!accessToken) return null;
 
-  // The sibling app's token is bound to the same API key only if the key matches;
-  // otherwise Kite will reject it and we must not adopt it.
+  // The sibling app's token is only usable if it was issued for OUR API key —
+  // Kite binds access tokens to the key that produced them. The previous check
+  // skipped verification when the sibling file simply omitted the key field,
+  // which meant a file planted (or just misconfigured) at the borrow path could
+  // hand us a foreign token that would then be adopted and written to our own
+  // tokens.json. Require the key to be present AND to match.
   const siblingKey = pick(parsed, ["apiKey", "api_key"]);
-  if (siblingKey && apiKey && siblingKey !== apiKey) return null;
+  if (!siblingKey || !apiKey || siblingKey !== apiKey) return null;
 
   // Prefer the sibling's own login timestamp so we inherit its real expiry.
   // If absent, assume the token was issued within the last few hours rather than

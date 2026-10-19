@@ -40,7 +40,9 @@ export interface BacktestParams {
  * Run a bounded backtest in the background and persist the report.
  *
  * Bounded by `limit` because a full-universe replay needs several hundred
- * historical calls; the CLI exists for the deliberate full run.
+ * historical calls; the CLI exists for the deliberate full run. Dates are
+ * validated up front: `new Date("garbage")` is an Invalid Date whose
+ * toISOString() throws, which used to crash the request handler mid-flight.
  */
 export function launchBacktest(params: BacktestParams = {}): BacktestJob {
   if (current?.state === "running") return current;
@@ -48,6 +50,28 @@ export function launchBacktest(params: BacktestParams = {}): BacktestJob {
   const limit = Math.max(1, Math.min(params.limit ?? 100, NIFTY_500.length));
   const from = params.from ? new Date(params.from) : new Date(Date.now() - 2 * 365 * DAY_MS);
   const to = params.to ? new Date(params.to) : new Date();
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+    return {
+      id: `backtest-${Date.now()}`,
+      state: "error",
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      params: { limit, from: String(params.from ?? ""), to: String(params.to ?? ""), entry: "nextOpen" },
+      progress: null,
+      error: "Invalid from/to date; expected YYYY-MM-DD.",
+    };
+  }
+  if (from.getTime() >= to.getTime()) {
+    return {
+      id: `backtest-${Date.now()}`,
+      state: "error",
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      params: { limit, from: from.toISOString(), to: to.toISOString(), entry: "nextOpen" },
+      progress: null,
+      error: "`from` must be earlier than `to`.",
+    };
+  }
   const entry = params.entry === "close" ? "close" : "nextOpen";
 
   const job: BacktestJob = {
@@ -82,7 +106,7 @@ async function run(
 
     let last = 0;
     const load = async (symbol: string, token: number) => {
-      const wait = Math.max(0, last + 250 - Date.now());
+      const wait = Math.max(0, last + 340 - Date.now());
       if (wait) await sleep(wait);
       last = Date.now();
       return loadDailyHistory(tokens, token, from, to);

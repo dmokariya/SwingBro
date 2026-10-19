@@ -30,7 +30,12 @@ export function findSwingPivot(
 ): number | null {
   for (let i = candles.length - strength - 1; i >= strength; i--) {
     const window = candles.slice(i - strength, i + strength + 1);
-    const value = candles[i].low;
+    // The pivot candidate itself must be compared on the same axis as its
+    // neighbours: a pivot HIGH is a bar whose HIGH exceeds every other high in
+    // the window, a pivot LOW is a bar whose LOW is below every other low.
+    // Reading the low for both made every high-pivot check compare lows, so
+    // findSwingPivot(_, "high") never fired and the AVWAP short engine was dead.
+    const value = kind === "low" ? candles[i].low : candles[i].high;
     const isPivot = window.every(
       (c, idx) =>
         idx === strength ||
@@ -108,8 +113,11 @@ export function detectLiquiditySweep(
   const priorHigh = Math.max(...prior.map((c) => c.high));
 
   const avgVol =
-    prior.reduce((s, c) => s + c.volume, 0) / prior.length || 1;
-  const volumeRatio = current.volume / avgVol;
+    Math.max(1, prior.reduce((s, c) => s + c.volume, 0) / prior.length);
+  // Cap the multiple: a single-share prior bar makes avgVol ~1, and the raw
+  // ratio would read "millions x avg", falsely promoting a sweep to high
+  // confidence. 100x is already an extraordinary session.
+  const volumeRatio = Math.min(current.volume / avgVol, 100);
 
   // Swept the low but the close did not follow through.
   if (current.low < priorLow && current.close > priorLow) {

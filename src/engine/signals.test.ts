@@ -18,8 +18,9 @@ function candle(close: number, overrides: Partial<Candle> = {}): Candle {
 // spike (so no EMA/RSI, Bollinger or momentum trigger) and the MACD histogram
 // never changes sign (so no cross). That makes it the perfect backdrop for
 // asserting that the AVWAP / liquidity-sweep engines can still originate a
-// candidate on their own.
-function quietUptrend(n = 59, start = 100, step = 0.15): Candle[] {
+// candidate on their own. The length clears MIN_CANDLES so detectSignal does
+// not early-return on insufficient history.
+function quietUptrend(n = 70, start = 100, step = 0.15): Candle[] {
   return Array.from({ length: n }, (_, i) => {
     const close = start + i * step;
     return candle(close, {
@@ -32,7 +33,7 @@ function quietUptrend(n = 59, start = 100, step = 0.15): Candle[] {
   });
 }
 
-function quietDowntrend(n = 59, start = 110, step = 0.15): Candle[] {
+function quietDowntrend(n = 70, start = 110, step = 0.15): Candle[] {
   return Array.from({ length: n }, (_, i) => {
     const close = start - i * step;
     return candle(close, {

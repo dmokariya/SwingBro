@@ -35,6 +35,13 @@ export interface BacktestReport {
   scorecard: Scorecard;
   /** Suspected unadjusted corporate actions: an opening gap > 40%. */
   dataWarnings: DataWarning[];
+  /**
+   * Honesty notes that must travel with the numbers. The universe is the
+   * CURRENT Nifty 500 constituent list replayed over history, so companies
+   * that were delisted (or never entered the index) are invisible — a classic
+   * survivorship bias that inflates backtest returns.
+   */
+  notes: string[];
 }
 
 const MIN_CANDLES = 65;
@@ -69,6 +76,7 @@ export function toTracked(bt: BacktestTrade): TrackedTrade {
     entryAt: new Date(bt.entryDate).toISOString(),
     targetPrice: bt.targetPrice,
     stopLoss: bt.stopLoss,
+    initialStopLoss: bt.initialStopLoss,
     durationDays: bt.durationDays,
     expectedBy: new Date(bt.exitDate).toISOString(),
     engines: bt.engines,
@@ -80,6 +88,7 @@ export function toTracked(bt: BacktestTrade): TrackedTrade {
     lastPriceAt: new Date(bt.exitDate).toISOString(),
     pnlPct: bt.pnlPct,
     closedAt: new Date(bt.exitDate).toISOString(),
+    barsHeld: bt.barsHeld,
   };
 }
 
@@ -124,6 +133,13 @@ export function reportFromResults(
     trades: trades.length,
     scorecard: buildScorecard(trades.map(toTracked)),
     dataWarnings: warnings,
+    notes: [
+      "SURVIVORSHIP BIAS: the universe is the current Nifty 500 constituent list " +
+        "replayed over history. Names delisted before today are absent, so this " +
+        "sample is tilted toward winners.",
+      "Costs: a flat round-trip percentage is deducted from every trade " +
+        "(override with SWINGBRO_COST_PCT).",
+    ],
   };
 }
 

@@ -1,5 +1,4 @@
 import {
-  loadTokens,
   isTokenLive,
   tokenExpiry,
   verifyToken,
@@ -38,11 +37,23 @@ let state: AuthState = {
 };
 
 let timer: ReturnType<typeof setInterval> | null = null;
-let checking = false;
+/**
+ * In-flight check, shared by concurrent callers. The old `if (checking) return
+ * state` returned a possibly-stale snapshot and — worse — let a second caller
+ * proceed while the first was mid-verification, so two checks could interleave
+ * their writes to `state`. Callers now await the same promise.
+ */
+let inFlight: Promise<AuthState> | null = null;
 
 function describe(tokens: KiteTokens | null): string {
   if (!tokens?.access_token) return "No token. Log in to Kite.";
   const expiry = tokenExpiry(tokens.obtained_at);
+  if (Number.isNaN(expiry.getTime())) {
+    // A corrupt obtained_at must not crash the watcher: tokenExpiry returns
+    // epoch for unparseable input, which reads as expired rather than throwing
+    // in toISOString().
+    return "Token has an unreadable timestamp; log in again.";
+  }
   if (Date.now() >= expiry.getTime()) {
     return `Token expired at ${expiry.toISOString()} (06:00 IST).`;
   }
@@ -52,61 +63,63 @@ function describe(tokens: KiteTokens | null): string {
   return `Token valid until ${expiry.toISOString()} (${source}).`;
 }
 
-export async function checkAuth(): Promise<AuthState> {
-  if (checking) return state;
-  checking = true;
+async function doCheck(): Promise<AuthState> {
+  // Re-read the sibling session first; if that app has re-logged in, the token
+  // in our own file is stale and should be replaced.
+  const { tokens, adopted, from } = refreshFromSibling();
 
-  try {
-    // Re-read the sibling session first; if that app has re-logged in, the token
-    // in our own file is stale and should be replaced.
-    const { tokens, adopted, from } = refreshFromSibling();
-
-    if (!tokens?.access_token) {
-      state = {
-        ...state,
-        configured: !!process.env.KITE_API_KEY,
-        authenticated: false,
-        expired: false,
-        rejected: false,
-        source: null,
-        userId: null,
-        obtainedAt: null,
-        expiresAt: null,
-        checkedAt: new Date().toISOString(),
-        message: "No token. Log in to Kite.",
-      };
-      return state;
-    }
-
-    const expired = !isTokenLive(tokens);
-
-    let rejected = false;
-    let message = describe(tokens);
-    if (!expired) {
-      const check = await verifyToken(tokens);
-      rejected = !check.valid;
-      if (rejected) message = check.reason || "Token rejected by Kite.";
-    }
-
-    if (adopted) message = `Adopted live session from ${from}. ${message}`;
-
+  if (!tokens?.access_token) {
     state = {
-      configured: true,
-      authenticated: !expired && !rejected,
-      expired,
-      rejected,
-      source: tokens.source,
-      userId: tokens.user_id ?? null,
-      obtainedAt: tokens.obtained_at,
-      expiresAt: tokenExpiry(tokens.obtained_at).toISOString(),
+      ...state,
+      configured: !!process.env.KITE_API_KEY,
+      authenticated: false,
+      expired: false,
+      rejected: false,
+      source: null,
+      userId: null,
+      obtainedAt: null,
+      expiresAt: null,
       checkedAt: new Date().toISOString(),
-      message,
+      message: "No token. Log in to Kite.",
     };
-  } finally {
-    checking = false;
+    return state;
   }
 
+  const expired = !isTokenLive(tokens);
+
+  let rejected = false;
+  let message = describe(tokens);
+  if (!expired) {
+    const check = await verifyToken(tokens);
+    rejected = !check.valid;
+    if (rejected) message = check.reason || "Token rejected by Kite.";
+  }
+
+  if (adopted) message = `Adopted live session from ${from}. ${message}`;
+
+  const expiry = tokenExpiry(tokens.obtained_at);
+  state = {
+    configured: true,
+    authenticated: !expired && !rejected,
+    expired,
+    rejected,
+    source: tokens.source,
+    userId: tokens.user_id ?? null,
+    obtainedAt: tokens.obtained_at,
+    expiresAt: Number.isNaN(expiry.getTime()) ? null : expiry.toISOString(),
+    checkedAt: new Date().toISOString(),
+    message,
+  };
   return state;
+}
+
+export function checkAuth(): Promise<AuthState> {
+  if (!inFlight) {
+    inFlight = doCheck().finally(() => {
+      inFlight = null;
+    });
+  }
+  return inFlight;
 }
 
 export function getAuthState(): AuthState {

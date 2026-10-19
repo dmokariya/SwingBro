@@ -21,6 +21,10 @@ export interface StrategyConfig {
   topNPerDay: number;
   /** Drop signals scoring below this (0 = no floor). */
   minScore: number;
+  /** Drop candidates whose resolved confidence is below this ("high"/"medium"/"low"/"off"). */
+  minConfidence: "high" | "medium" | "low" | "off";
+  /** Hard cap on simultaneously open positions in the backtest (0 = no cap). */
+  maxConcurrentPositions: number;
   regimeGate: boolean;
   minTurnover: number;
   breakevenAtR: number;
@@ -34,6 +38,8 @@ export const DEFAULT_CONFIG: StrategyConfig = {
   maxTargetPct: 15,
   topNPerDay: 0,
   minScore: 0,
+  minConfidence: "off",
+  maxConcurrentPositions: 0,
   regimeGate: true,
   minTurnover: 2e7,
   breakevenAtR: 0,
@@ -76,7 +82,32 @@ export type Grid = Partial<{
   engines: EngineWeights[];
 }>;
 
-/** Cartesian product of the supplied axes; unspecified axes keep the base. */
+/** Stable identity for a config, used to drop duplicate expansions. */
+function configKey(c: StrategyConfig): string {
+  return JSON.stringify({
+    engines: Object.keys(c.engines)
+      .sort()
+      .map((k) => [k, c.engines[k as EngineName]]),
+    stopMultiple: c.stopMultiple,
+    targetMultiple: c.targetMultiple,
+    maxTargetPct: c.maxTargetPct,
+    topNPerDay: c.topNPerDay,
+    minScore: c.minScore,
+    minConfidence: c.minConfidence,
+    maxConcurrentPositions: c.maxConcurrentPositions,
+    regimeGate: c.regimeGate,
+    minTurnover: c.minTurnover,
+    breakevenAtR: c.breakevenAtR,
+  });
+}
+
+/**
+ * Cartesian product of the supplied axes; unspecified axes keep the base.
+ * Identical expansions are dropped: an engines variant of `{}` (the full book)
+ * or a stopMultiple value equal to the base's produced a second config that
+ * ran the exact same strategy under a different name, doubling the sweep's
+ * multiple-comparison count for zero new information.
+ */
 export function expandGrid(base: StrategyConfig, grid: Grid): StrategyConfig[] {
   const axes: { key: keyof StrategyConfig; values: unknown[] }[] = [];
   for (const key of Object.keys(grid) as (keyof Grid)[]) {
@@ -102,7 +133,16 @@ export function expandGrid(base: StrategyConfig, grid: Grid): StrategyConfig[] {
     configs = next;
   }
 
-  return configs.map((c, i) => ({ ...c, name: `${base.name}#${i}` }));
+  const seen = new Set<string>();
+  const unique: StrategyConfig[] = [];
+  for (const c of configs) {
+    const key = configKey(c);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(c);
+  }
+
+  return unique.map((c, i) => ({ ...c, name: `${base.name}#${i}` }));
 }
 
 /** Load `~/.swingbro/strategy.json` over the defaults, if present. */

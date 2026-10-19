@@ -1,5 +1,6 @@
 import type { TrackedTrade } from "../tracker/trades.js";
 import { realizedR } from "../tracker/trades.js";
+import { tradingDaysBetween } from "../time.js";
 
 /**
  * A scorecard answers "does this actually work?" at the granularity that lets
@@ -12,7 +13,9 @@ export interface Bucket {
   trades: number;
   resolved: number;
   wins: number;
+  /** Net-loss trades only; flats (exactly 0) are reported separately. */
   losses: number;
+  flats: number;
   winRate: number | null;
   avgPnlPct: number | null;
   /** Mean realised R-multiple over resolved trades. */
@@ -31,31 +34,36 @@ export interface Scorecard {
   byRegime: Bucket[];
 }
 
-const HOLD_DAY_MS = 24 * 60 * 60 * 1000;
-
 function mean(xs: number[]): number | null {
   return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
 }
 
+const isOpen = (t: TrackedTrade) => t.status === "tracking" || t.status === "pending";
+
+/**
+ * One bucket, one set of definitions, shared with trades.summarize: a win is
+ * net P&L > 0, a loss < 0, a flat exactly 0. The old code counted every
+ * non-win as a loss (flats inflated the loss count) and measured hold time in
+ * calendar days while the expiry horizon counted trading days.
+ */
 export function computeBucket(key: string, trades: TrackedTrade[]): Bucket {
-  const resolved = trades.filter((t) => t.status !== "tracking");
+  const resolved = trades.filter((t) => !isOpen(t));
   const wins = resolved.filter((t) => (t.pnlPct ?? 0) > 0);
+  const losses = resolved.filter((t) => (t.pnlPct ?? 0) < 0);
+  const flats = resolved.filter((t) => (t.pnlPct ?? 0) === 0);
   const rs = resolved.map(realizedR).filter((r): r is number => r !== null);
 
   const holds = resolved
     .filter((t) => t.closedAt)
-    .map(
-      (t) =>
-        (new Date(t.closedAt as string).getTime() - new Date(t.entryAt).getTime()) /
-        HOLD_DAY_MS
-    );
+    .map((t) => tradingDaysBetween(new Date(t.entryAt), new Date(t.closedAt as string)));
 
   return {
     key,
     trades: trades.length,
     resolved: resolved.length,
     wins: wins.length,
-    losses: resolved.length - wins.length,
+    losses: losses.length,
+    flats: flats.length,
     winRate: resolved.length ? (wins.length / resolved.length) * 100 : null,
     avgPnlPct: mean(resolved.map((t) => t.pnlPct ?? 0)),
     expectancyR: mean(rs),
@@ -105,7 +113,8 @@ function bucketizeByEngine(trades: TrackedTrade[]): Bucket[] {
 export function durationBucket(days: number): string {
   if (days <= 2) return "1-2d";
   if (days <= 5) return "3-5d";
-  return "6-10d";
+  if (days <= 10) return "6-10d";
+  return "11d+";
 }
 
 /**

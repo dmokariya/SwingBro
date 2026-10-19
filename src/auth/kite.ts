@@ -1,6 +1,7 @@
 import { KiteConnect } from "kiteconnect";
-import { existsSync, unlinkSync } from "fs";
+import { unlinkSync } from "fs";
 import { dataFile, readJson, writeJson } from "../storage.js";
+import { toIST } from "../time.js";
 
 const TOKENS_FILE = dataFile("tokens.json");
 
@@ -41,11 +42,20 @@ export function deleteTokens(): void {
 }
 
 // Kite access tokens expire at 06:00 IST on the day after they were issued.
-// IST is a fixed UTC+5:30, so this is a pure arithmetic check with no tz database.
+// The old implementation anchored to the UTC calendar day of the login instant,
+// which is a full day off whenever the login happens between 00:00 and 05:30
+// IST (18:30-23:30 UTC the previous day) — exactly the window when a token
+// obtained the previous evening would first be checked. Anchoring to the IST
+// calendar day of the login makes the boundary correct for every hour.
 export function tokenExpiry(obtainedAt: string): Date {
   const d = new Date(obtainedAt);
+  if (Number.isNaN(d.getTime())) return new Date(0);
+  const ist = toIST(d);
+  // Midnight IST of the IST day *after* the login day, plus 6h = 06:00 IST.
   return new Date(
-    Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) + 24.5 * 3600 * 1000
+    Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + 1) +
+      6 * 3600 * 1000 -
+      5.5 * 3600 * 1000
   );
 }
 
@@ -80,8 +90,8 @@ export class KiteRateLimitError extends Error {
   }
 }
 
-function isRateLimited(message?: string): boolean {
-  return !!message && /too many requests|rate limit/i.test(message);
+function isRateLimited(status: number, message?: string, errorType?: string): boolean {
+  return status === 429 || errorType === "TooManyRequests" || (!!message && /too many requests|rate limit/i.test(message));
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -118,7 +128,12 @@ export async function kiteGet<T = any>(
 
       const body: any = await http.json().catch(() => null);
 
-      if (body?.status === "success" || http.ok) {
+      // Kite returns HTTP 200 with status:"error" in the body for auth failures
+      // (TokenException etc). Trust the body's status when it is present; the
+      // old `body?.status === "success" || http.ok` accepted every 2xx as a
+      // success, so a rejected token was read as an empty successful payload.
+      const bodySaysError = body != null && body.status === "error";
+      if (!bodySaysError && (body?.status === "success" || http.ok)) {
         res = { ok: true, status: http.status, data: body?.data ?? body };
       } else {
         res = {
@@ -132,7 +147,7 @@ export async function kiteGet<T = any>(
       res = { ok: false, status: 0, errorType: "NetworkException", message: e.message };
     }
 
-    const rateLimited = !res.ok && isRateLimited(res.message);
+    const rateLimited = !res.ok && isRateLimited(res.status, res.message, res.errorType);
     const retryable = rateLimited || res.errorType === "NetworkException";
 
     if (!retryable || attempt >= retries) {

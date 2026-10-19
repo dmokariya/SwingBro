@@ -2,6 +2,7 @@ import type { Candle, Candidate } from "../engine/signals.js";
 import { detectSignal } from "../engine/signals.js";
 import type { Direction } from "../tracker/trades.js";
 import { touchOutcome } from "../tracker/levels.js";
+import { applyCosts } from "../costs.js";
 
 export type Outcome = "target_hit" | "stop_hit" | "expired";
 
@@ -14,13 +15,18 @@ export interface BacktestTrade {
   entryPrice: number;
   targetPrice: number;
   stopLoss: number;
+  /** The stop as first proposed; preserved when breakeven ratchets stopLoss. */
+  initialStopLoss: number;
   durationDays: number;
   confidence: string;
   engines: string[];
   outcome: Outcome;
   exitDate: number;
   exitPrice: number;
+  /** Net of the round-trip cost model; both sides of the ledger agree. */
   pnlPct: number;
+  /** Gross of costs, for comparing against old cost-free numbers. */
+  pnlPctGross: number;
   rMultiple: number;
   barsHeld: number;
 }
@@ -86,7 +92,41 @@ export function simulateEntry(
   let outcome: Outcome = "expired";
   let exitPrice = 0;
 
-  for (let j = walkStart; j < candles.length && j < walkStart + horizon; j++) {
+  // Gap handling on the fill bar itself. A next-open fill can open beyond the
+  // stop or the target; treating that as a normal touch books a gap-through-
+  // stop as a +1R win because Math.abs(entry - stop) is symmetric. Price the
+  // gap honestly instead:
+  //   - open beyond the stop   -> for a BUY the open is below the stop, so the
+  //     entry already sits under it; naive touch logic would exit at the stop
+  //     and book a phantom win. Exit at the open instead (flat), which is the
+  //     price a real account transacts at.
+  //   - open beyond the target -> the entry (the open) already sits past the
+  //     target, so there is no profitable target to book. Exit at the open you
+  //     actually transacted at (pnl 0); booking the target here would invent a
+  //     loss, since target <= entry for a BUY and target >= entry for a SELL.
+  // A close-mode fill has no opening gap to price — its bar is already done.
+  const fillBar = candles[entryIndex];
+  const stopAlreadyCrossed =
+    entryMode === "nextOpen" &&
+    (direction === "BUY" ? fillBar.open <= initialStop : fillBar.open >= initialStop);
+  const targetAlreadyCrossed =
+    entryMode === "nextOpen" &&
+    (direction === "BUY" ? fillBar.open >= target : fillBar.open <= target);
+  if (stopAlreadyCrossed) {
+    exitIndex = entryIndex;
+    outcome = "stop_hit";
+    exitPrice = fillBar.open;
+  } else if (targetAlreadyCrossed) {
+    exitIndex = entryIndex;
+    outcome = "target_hit";
+    exitPrice = fillBar.open;
+  }
+
+  for (
+    let j = walkStart;
+    exitIndex === -1 && j < candles.length && j < walkStart + horizon;
+    j++
+  ) {
     const hit = touchOutcome(direction, stop, target, candles[j]);
     if (hit) {
       exitIndex = j;
@@ -113,10 +153,11 @@ export function simulateEntry(
     outcome = "expired";
   }
 
-  const pnlPct =
+  const pnlPctGross =
     direction === "BUY"
       ? ((exitPrice - entryPrice) / entryPrice) * 100
       : ((entryPrice - exitPrice) / entryPrice) * 100;
+  const pnlPct = applyCosts(pnlPctGross);
   const rMultiple = initialRisk > 0 ? pnlPct / ((initialRisk / entryPrice) * 100) : 0;
 
   return {
@@ -128,6 +169,7 @@ export function simulateEntry(
     entryPrice,
     targetPrice: target,
     stopLoss: stop,
+    initialStopLoss: initialStop,
     durationDays: candidate.durationDays,
     confidence: candidate.confidence,
     engines: candidate.signals
@@ -137,6 +179,7 @@ export function simulateEntry(
     exitDate: candles[exitIndex].date,
     exitPrice,
     pnlPct,
+    pnlPctGross,
     rMultiple,
     barsHeld: exitIndex - walkStart + 1,
   };

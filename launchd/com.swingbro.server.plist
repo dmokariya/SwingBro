@@ -5,21 +5,17 @@
     <key>Label</key>
     <string>com.swingbro.server</string>
 
+    <!-- The wrapper resolves the repo root and Node at runtime, so this plist
+         carries no machine-specific absolute paths. Install with:
+           cp launchd/com.swingbro.server.plist ~/Library/LaunchAgents/
+           # edit RunAtLoad/KeepAlive as desired, then
+           launchctl load ~/Library/LaunchAgents/com.swingbro.server.plist
+         Point ProgramArguments at your checkout's launchd/run.sh. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/opt/homebrew/opt/node@22/bin/node</string>
-        <string>/Users/dinesh/Documents/GitHub/SwingBro/node_modules/.bin/tsx</string>
-        <string>/Users/dinesh/Documents/GitHub/SwingBro/src/index.ts</string>
+        <string>/bin/sh</string>
+        <string>/Users/dinesh/Documents/GitHub/SwingBro/launchd/run.sh</string>
     </array>
-
-    <key>WorkingDirectory</key>
-    <string>/Users/dinesh/Documents/GitHub/SwingBro</string>
-
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>PATH</key>
-        <string>/opt/homebrew/opt/node@22/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    </dict>
 
     <key>RunAtLoad</key>
     <true/>
@@ -27,10 +23,7 @@
     <key>KeepAlive</key>
     <true/>
 
-    <key>StandardOutPath</key>
-    <string>/Users/dinesh/Documents/GitHub/SwingBro/logs/swingbro.log</string>
-
-    <key>StandardErrorPath</key>
-    <string>/Users/dinesh/Documents/GitHub/SwingBro/logs/swingbro.error.log</string>
+    <key>ProcessType</key>
+    <string>Background</string>
 </dict>
 </plist>

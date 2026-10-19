@@ -1,5 +1,6 @@
 import { KiteTokens, kiteGet } from "../auth/kite.js";
 import { calculateAnchoredVwap, detectLiquiditySweep } from "./avwap.js";
+import { istDateStr, isSameISTDay } from "../time.js";
 
 export interface Candle {
   date: number;
@@ -60,11 +61,12 @@ export interface Candidate {
   score?: number;
 }
 
-function toDateStr(d: Date): string {
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
-    d.getDate()
-  ).padStart(2, "0")}`;
-}
+// Every engine needs enough history for its longest indicator: EMA(50) is
+// meaningless below ~50 bars and the AVWAP pivot needs 3 bars of room either
+// side. 65 bars (~3 months) is the unified floor for both live scans and the
+// backtest warmup, so neither path silently evaluates a different signal
+// function than the other.
+export const MIN_CANDLES = 65;
 
 export async function fetchCandles(
   tokens: KiteTokens,
@@ -79,7 +81,7 @@ export async function fetchCandles(
   const res = await kiteGet<{ candles: any[][] }>(
     tokens,
     `/instruments/historical/${token}/day`,
-    { from: toDateStr(from), to: toDateStr(to) },
+    { from: istDateStr(from), to: istDateStr(to) },
     { retries }
   );
 
@@ -95,14 +97,15 @@ export async function fetchCandles(
   }));
 
   // The live (in-progress) candle is not a settled bar; indicators built on it
-  // flip intraday, so drop it and work on completed sessions only.
+  // flip intraday, so drop it and work on completed sessions only. Day identity
+  // is IST, not the host timezone.
   const now = new Date();
   const last = candles[candles.length - 1];
-  if (last && new Date(last.date).toDateString() === now.toDateString()) {
+  if (last && isSameISTDay(last.date, now)) {
     candles.pop();
   }
 
-  return candles.length ? candles : null;
+  return candles.length >= MIN_CANDLES ? candles : null;
 }
 
 // Wilder's RSI: the first average is a simple mean over `period` changes, then
@@ -136,8 +139,12 @@ export function calculateRSI(candles: Candle[], period: number = 14): number {
 // Exponential MA seeded with the SMA of the first `period` closes, which is the
 // standard construction. Seeding from candles[0] instead biases recent values.
 export function calculateEMA(candles: Candle[], period: number): number {
-  if (!candles.length) return 0;
-  if (candles.length < period) return candles[candles.length - 1].close;
+  // Not enough history to seed the average: return NaN rather than echoing the
+  // last close. The old fallback made a short series look like a flat EMA that
+  // equalled price, which inverted `ema20 > ema50` comparisons and let
+  // "price below its 20-EMA" fire on names with no 50-bar history at all.
+  // NaN comparisons are false, so callers simply do not act on missing data.
+  if (candles.length < period) return NaN;
 
   const k = 2 / (period + 1);
   let ema = candles.slice(0, period).reduce((s, c) => s + c.close, 0) / period;
@@ -161,18 +168,31 @@ function emaSeries(values: number[], period: number): number[] {
   return out;
 }
 
+// Wilder's ATR: first value is the simple average of the first `period` true
+// ranges, then each subsequent value is smoothed as
+// (prev * (period - 1) + tr) / period. The previous implementation averaged
+// only the last `period` true ranges, which discards almost all history and
+// makes ATR jump around bar to bar — exactly what a stop derived from it
+// should not do.
 export function calculateATR(candles: Candle[], period: number = 14): number {
   if (candles.length < period + 1) return 0;
-  let total = 0;
-  for (let i = candles.length - period; i < candles.length; i++) {
-    const tr = Math.max(
-      candles[i].high - candles[i].low,
-      Math.abs(candles[i].high - candles[i - 1].close),
-      Math.abs(candles[i].low - candles[i - 1].close)
+
+  const trueRanges: number[] = [];
+  for (let i = 1; i < candles.length; i++) {
+    trueRanges.push(
+      Math.max(
+        candles[i].high - candles[i].low,
+        Math.abs(candles[i].high - candles[i - 1].close),
+        Math.abs(candles[i].low - candles[i - 1].close)
+      )
     );
-    total += tr;
   }
-  return total / period;
+
+  let atr = trueRanges.slice(0, period).reduce((s, tr) => s + tr, 0) / period;
+  for (let i = period; i < trueRanges.length; i++) {
+    atr = (atr * (period - 1) + trueRanges[i]) / period;
+  }
+  return atr;
 }
 
 export function calculateAvgVolume(
@@ -184,8 +204,14 @@ export function calculateAvgVolume(
   return recent.reduce((s, c) => s + c.volume, 0) / period;
 }
 
+/** Volume relative to average, guarding the divide-by-zero that printed "Infinity x". */
+function volumeMultiple(currentVol: number, avgVol: number): number {
+  return avgVol > 0 ? currentVol / avgVol : 0;
+}
+
 export function calculateSMA(candles: Candle[], period: number): number {
-  if (candles.length < period) return candles[candles.length - 1]?.close || 0;
+  // Same contract as calculateEMA: null data is NaN, never a fabricated price.
+  if (candles.length < period) return NaN;
   const recent = candles.slice(-period);
   return recent.reduce((s, c) => s + c.close, 0) / period;
 }
@@ -297,7 +323,7 @@ export type EngineName = keyof typeof ENGINE_WEIGHTS;
 export type EngineWeights = Partial<Record<EngineName, number>>;
 
 export function detectSignal(candles: Candle[], weights?: EngineWeights): Candidate | null {
-  if (candles.length < 30) return null;
+  if (candles.length < MIN_CANDLES) return null;
 
   const current = candles[candles.length - 1];
   const prev = candles[candles.length - 2];
@@ -321,7 +347,10 @@ export function detectSignal(candles: Candle[], weights?: EngineWeights): Candid
   const weightOf = (name: EngineName) => weights?.[name] ?? ENGINE_WEIGHTS[name];
   const enabled = (name: EngineName) => weightOf(name) > 0;
 
-  // Engine 1: EMA Crossover + RSI Divergence
+  // Engine 1: EMA alignment + RSI pullback.
+  // NOTE: despite the historical name `EMA_RSI_DIVERGENCE`, no divergence is
+  // computed — this is a trend-alignment + oversold-pullback test, and the
+  // reason string says so. The key is kept for strategy.json compatibility.
   if (enabled("EMA_RSI_DIVERGENCE") && ema20 > ema50 && prev.close <= prev.open && rsi < 40 && currentVol > avgVol * 1.5) {
     signals.push({
       engine: "EMA_RSI_DIVERGENCE",
@@ -331,7 +360,7 @@ export function detectSignal(candles: Candle[], weights?: EngineWeights): Candid
       durationDays: estimateDurationDays(candles),
       confidence: rsi < 30 ? "high" : "medium",
       weight: weightOf("EMA_RSI_DIVERGENCE"),
-      reason: `EMA(20/50) bullish crossover + RSI oversold (${Math.round(rsi)}), volume spike ${Math.round(currentVol / avgVol)}x`,
+      reason: `EMA(20/50) bullish alignment + RSI pullback (${Math.round(rsi)}), volume ${Math.round(volumeMultiple(currentVol, avgVol))}x`,
     });
   }
 
@@ -389,9 +418,12 @@ export function detectSignal(candles: Candle[], weights?: EngineWeights): Candid
   // Engine 4: MACD histogram cross (MACD line crossing its 9-period signal line)
   const macdPoints = calculateMACDSeries(candles);
   const macd = macdPoints[macdPoints.length - 1] ?? { histogram: 0 };
-  const prevMacd = macdPoints[macdPoints.length - 2] ?? { histogram: 0 };
-  const macdUp = macd.histogram > 0 && prevMacd.histogram <= 0;
-  const macdDown = macd.histogram < 0 && prevMacd.histogram >= 0;
+  // A cross requires TWO points. The old `?? { histogram: 0 }` invented a
+  // previous histogram of 0, so any positive histogram on a just-warmed-up
+  // series registered as a bullish cross that never happened.
+  const prevMacd = macdPoints.length >= 2 ? macdPoints[macdPoints.length - 2] : null;
+  const macdUp = prevMacd !== null && macd.histogram > 0 && prevMacd.histogram <= 0;
+  const macdDown = prevMacd !== null && macd.histogram < 0 && prevMacd.histogram >= 0;
 
   if (enabled("MACD_CROSS") && macdUp && ema20 > ema50) {
     signals.push({
@@ -427,7 +459,7 @@ export function detectSignal(candles: Candle[], weights?: EngineWeights): Candid
       durationDays: estimateDurationDays(candles),
       confidence: "medium",
       weight: weightOf("VOLUME_MOMENTUM"),
-      reason: `Massive volume surge (${Math.round(currentVol / avgVol)}x avg), price above SMA(20)`,
+      reason: `Massive volume surge (${Math.round(volumeMultiple(currentVol, avgVol))}x avg), price above SMA(20)`,
     });
   } else if (enabled("VOLUME_MOMENTUM") && currentVol > avgVol * 2.5 && price < sma20 && rsi < 50 && rsi > 35) {
     signals.push({
@@ -438,7 +470,7 @@ export function detectSignal(candles: Candle[], weights?: EngineWeights): Candid
       durationDays: estimateDurationDays(candles),
       confidence: "medium",
       weight: weightOf("VOLUME_MOMENTUM"),
-      reason: `Massive volume surge (${Math.round(currentVol / avgVol)}x avg), price below SMA(20)`,
+      reason: `Massive volume surge (${Math.round(volumeMultiple(currentVol, avgVol))}x avg), price below SMA(20)`,
     });
   }
 
@@ -531,7 +563,12 @@ export function detectSignal(candles: Candle[], weights?: EngineWeights): Candid
   // differ: a lone high-weight engine (e.g. LIQUIDITY_SWEEP at 1.0) outranks a
   // lone low-weight one (e.g. RSI_REVERSAL at 0.6). CONFLICT is now reserved for
   // a true dead heat, where equal weight still fails to separate the sides.
-  const tie = buySignals.length > 0 && sellSignals.length > 0 && buyWeight === sellWeight;
+  // Compare with an epsilon: weights are summed floats, so an "exact" equality
+  // test is one strategy.json edit away from a directionally random tiebreak.
+  const tie =
+    buySignals.length > 0 &&
+    sellSignals.length > 0 &&
+    Math.abs(buyWeight - sellWeight) < 1e-9;
 
   if (tie) {
     finalSignal = "CONFLICT";
@@ -553,21 +590,27 @@ export function detectSignal(candles: Candle[], weights?: EngineWeights): Candid
     finalConfidence =
       agreeing >= 3 && backing >= 0.7 ? "high" : backing >= 0.6 ? "medium" : "low";
 
-    finalTarget =
-      Math.round(
-        (winningSignals.reduce((s, sig) => s + sig.targetPrice, 0) /
-          winningSignals.length) *
-          100
-      ) / 100;
-
-    // The protective stop is the tightest level any agreeing engine asked for:
-    // the widest cushion for a long, the narrowest for a short. Taking the
-    // extreme means one engine's tight invalidation is never diluted away by
-    // another's looser suggestion.
-    finalStopLoss =
-      winner === "BUY"
-        ? Math.round(Math.min(...winningSignals.map((s) => s.stopLoss)) * 100) / 100
-        : Math.round(Math.max(...winningSignals.map((s) => s.stopLoss)) * 100) / 100;
+    // Pick ONE agreeing engine as the representative for BOTH the target and
+    // the stop: the engine whose entry-to-target distance is closest to the
+    // median of the winning side. The old code averaged every target but took
+    // the single tightest stop, which forged a setup no engine actually
+    // proposed — a far target paired with the most pessimistic invalidation,
+    // systematically understating R and distorting win rate.
+    const entry = price;
+    const dists = winningSignals.map((s) => Math.abs(s.targetPrice - entry));
+    const sorted = [...dists].sort((a, b) => a - b);
+    const medianDist = sorted[Math.floor(sorted.length / 2)];
+    let rep = winningSignals[0];
+    let bestGap = Infinity;
+    for (let i = 0; i < winningSignals.length; i++) {
+      const gap = Math.abs(dists[i] - medianDist);
+      if (gap < bestGap) {
+        bestGap = gap;
+        rep = winningSignals[i];
+      }
+    }
+    finalTarget = rep.targetPrice;
+    finalStopLoss = rep.stopLoss;
 
     finalDuration = Math.round(
       winningSignals.reduce((s, sig) => s + sig.durationDays, 0) / winningSignals.length

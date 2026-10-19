@@ -4,6 +4,7 @@ import type { TrackedTrade, TradeSummary } from "../tracker/trades.js";
 import type { Scorecard } from "../analytics/scorecard.js";
 import type { WalkForwardResult } from "../backtest/research.js";
 import type { BacktestReport } from "../backtest/run.js";
+import { isSameISTDay, tradingDaysBetween } from "../time.js";
 
 export interface BriefingScan {
   scannedAt: string;
@@ -42,8 +43,9 @@ export interface Briefing {
   sections: BriefingSection[];
 }
 
-const isToday = (iso: string | null | undefined) =>
-  !!iso && new Date(iso).toDateString() === new Date().toDateString();
+// "Today" is an IST calendar day, not the host timezone's — the trades were
+// opened against NSE sessions.
+const isToday = (iso: string | null | undefined) => !!iso && isSameISTDay(new Date(iso), new Date());
 
 const signed = (n: number, unit = "", digits = 2) =>
   `${n >= 0 ? "+" : ""}${n.toFixed(digits)}${unit}`;
@@ -54,7 +56,7 @@ const signed = (n: number, unit = "", digits = 2) =>
  * tone — it is an interpretation of the numbers, not a recommendation.
  */
 export function buildBriefing(input: BriefingInput): Briefing {
-  const { auth, scan, candidates, trades, summary, scorecard } = input;
+  const { auth, scan, candidates, trades, summary } = input;
   const sections: BriefingSection[] = [];
   const log: string[] = [];
 
@@ -164,13 +166,25 @@ export function buildBriefing(input: BriefingInput): Briefing {
     expect.push("The tape is neutral — expect mixed follow-through.");
   }
 
+  // Expiring soon = 3 or fewer TRADING days left before the horizon; the old
+  // calendar-day comparison miscounted every weekend.
   const expiringSoon = trades.filter(
     (t) =>
-      t.status === "tracking" &&
-      new Date(t.expectedBy).getTime() - Date.now() < 3 * 24 * 60 * 60 * 1000
+      (t.status === "tracking" || t.status === "pending") &&
+      tradingDaysBetween(new Date(), new Date(t.expectedBy)) <= 3
   ).length;
   if (expiringSoon) {
-    expect.push(`${expiringSoon} open trades hit their expected horizon within 3 days.`);
+    expect.push(`${expiringSoon} open trades hit their expected horizon within 3 trading days.`);
+  }
+  const overdue = trades.filter(
+    (t) =>
+      (t.status === "tracking" || t.status === "pending") &&
+      new Date(t.expectedBy).getTime() < Date.now()
+  ).length;
+  if (overdue) {
+    expect.push(
+      `${overdue} open trade(s) are past their expected horizon — they only stay open because no refresh has resolved them yet.`
+    );
   }
   if (auth.expiresAt) {
     expect.push(`Kite session expires ${new Date(auth.expiresAt).toLocaleString()}; you will need to re-login after that.`);
@@ -179,25 +193,35 @@ export function buildBriefing(input: BriefingInput): Briefing {
 
   // --- Research ---
   const wf = input.walkforward;
-  const trusted = wf?.rows.filter((r) => r.trusted) ?? [];
-  const best = [...trusted].sort(
-    (a, b) => (b.oosExpectancyR ?? -Infinity) - (a.oosExpectancyR ?? -Infinity)
-  )[0];
   const research: string[] = [];
   if (wf) {
-    research.push(
-      `Walk-forward split at ${wf.splitDate.slice(0, 10)}. ` +
-        (best
-          ? `${trusted.length} config(s) were positive both in- and out-of-sample; best out-of-sample was ${best.config.name} (${best.label}) at ${best.oosExpectancyR?.toFixed(2)}R.`
-          : "No config was positive both in- and out-of-sample.")
-    );
+    // Report the config chosen on IN-SAMPLE expectancy and its out-of-sample
+    // result as a held-out check. The old briefing ranked the whole pool by
+    // OOS expectancy and named the winner "best", which reuses the holdout for
+    // selection — the exact overfitting a walk-forward split exists to prevent.
+    const selectedRow = wf.rows.find((r) => r.config.name === wf.selectedConfig.name);
+    if (selectedRow) {
+      research.push(
+        `Walk-forward split at ${wf.splitDate.slice(0, 10)}. Selected ${selectedRow.config.name} ` +
+          `(${selectedRow.label}) on in-sample expectancy ${selectedRow.isExpectancyR?.toFixed(2) ?? "n/a"}R ` +
+          `over ${selectedRow.isTrades} trades. Held-out out-of-sample: ` +
+          `${selectedRow.oosExpectancyR?.toFixed(2) ?? "n/a"}R over ${selectedRow.oosTrades} trades` +
+          `${selectedRow.oosWinRate != null ? `, ${selectedRow.oosWinRate.toFixed(0)}% wins` : ""}. ` +
+          `OOS is a check, not a ranking — a weak OOS number means the in-sample edge did not generalize.`
+      );
+    } else {
+      research.push(
+        `Walk-forward split at ${wf.splitDate.slice(0, 10)}; no config cleared the in-sample trade floor.`
+      );
+    }
   }
   if (input.report) {
     const o = input.report.scorecard.overall;
     research.push(
       `Last backtest: ${input.report.trades} trades, expectancy ${
         o.expectancyR === null ? "n/a" : signed(o.expectancyR, "R")
-      }.`
+      }. Sample is the current Nifty 500 list replayed over history (survivorship bias), ` +
+        `with a flat round-trip cost deducted.`
     );
   }
   if (research.length) sections.push({ title: "Research", lines: research });

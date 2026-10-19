@@ -43,9 +43,12 @@ export function formatReport(report: BacktestReport): string {
   const lines = [
     `Backtest ${report.generatedAt}`,
     `config=${cfg.name}  entry=${report.entry}  stop=${cfg.stopMultiple}x  target=${cfg.targetMultiple}x  ` +
-      `topN=${cfg.topNPerDay}  minScore=${cfg.minScore}  breakeven=${cfg.breakevenAtR}R`,
+      `topN=${cfg.topNPerDay}  minScore=${cfg.minScore}  minConf=${cfg.minConfidence}  ` +
+      `maxOpen=${cfg.maxConcurrentPositions}  breakeven=${cfg.breakevenAtR}R  regimeGate=${cfg.regimeGate}`,
     `symbols=${report.symbols}  failed=${report.failed}  trades=${report.trades}`,
     "",
+    ...(report.notes?.length ? report.notes.map((n) => `NOTE: ${n}`) : []),
+    ...(report.notes?.length ? [""] : []),
     table("OVERALL", [report.scorecard.overall]),
     "",
     table("BY ENGINE", report.scorecard.byEngine),
@@ -134,20 +137,22 @@ export function formatWalkForward(result: WalkForwardResult): string {
   const summary = trusted.length
     ? [
         "",
-        `TRUSTED (positive in-sample AND out-of-sample, >=${result.minIsTrades} trades each):`,
+        `SELECTED ON IN-SAMPLE (positive IS expectancy, >=${result.minIsTrades} trades):`,
         ...trusted.map(
           (row) =>
             `  ${row.config.name} (${row.label})  IS ${r(row.isExpectancyR)}  OOS ${r(
               row.oosExpectancyR
-            )}`
+            )} [OOS reported, not selected on]`
         ),
       ]
-    : ["", "TRUSTED: none — nothing survived out-of-sample."];
+    : ["", "IN-SAMPLE: nothing cleared the expectancy floor — no config is worth trading."];
 
   return [
     `WALK-FORWARD  split=${result.splitDate.slice(0, 10)}  minIStrades=${result.minIsTrades}`,
     header,
     ...lines,
     ...summary,
+    "",
+    `SELECTED: ${result.selectedConfig.name} — chosen by in-sample expectancy alone.`,
   ].join("\n");
 }

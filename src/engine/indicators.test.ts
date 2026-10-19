@@ -4,6 +4,7 @@ import type { Candle } from "./signals.js";
 import {
   calculateRSI,
   calculateEMA,
+  calculateSMA,
   calculateATR,
   calculateBollinger,
   calculateMACD,
@@ -58,6 +59,15 @@ test("EMA matches the SMA-seeded recursive definition", () => {
     expected = (candles[i].close - expected) * k + expected;
   }
   assert.ok(Math.abs(calculateEMA(candles, 10) - expected) < 1e-9);
+});
+
+test("EMA and SMA return NaN on short history instead of echoing price", () => {
+  const short = rising(10, 100, 1);
+  assert.ok(Number.isNaN(calculateEMA(short, 50)));
+  assert.ok(Number.isNaN(calculateSMA(short, 20)));
+  // A comparison against NaN is false, so an engine cannot read a fabricated
+  // "aligned" trend from missing data.
+  assert.ok(!(calculateEMA(short, 20) > calculateEMA(short, 50)));
 });
 
 test("ATR is positive for a series with real ranges", () => {

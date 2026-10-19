@@ -1,14 +1,19 @@
 {
   "name": "swingbro",
   "version": "1.0.0",
-  "description": "Swing candidate scanner for Nifty 500 using Kite Connect",
+  "description": "Nifty 500 swing candidate scanner + trade tracker on Kite Connect",
   "main": "src/index.ts",
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "start": "tsx src/index.ts",
-    "build": "tsc",
+    "build": "tsc && npm run build:views",
+    "build:views": "mkdir -p dist/server/views && cp -R src/server/views/. dist/server/views/",
+    "start:dist": "npm run build && node dist/index.js",
+    "typecheck": "tsc --noEmit && tsc --noEmit --project tsconfig.tests.json",
     "backtest": "tsx src/backtest/cli.ts",
-    "test": "node --import tsx --test \"src/**/*.test.ts\""
+    "test": "node --import tsx --test \"src/**/*.test.ts\"",
+    "smoke": "node --import tsx --test src/server/smoke.test.ts",
+    "check": "npm run typecheck && npm test && npm run smoke"
   },
   "engines": {
     "node": ">=20"

@@ -17,8 +17,17 @@ export function scoreCandidate(c: Candidate, config: StrategyConfig): number {
     (sum, s) => sum + (config.engines[s.engine as EngineName] ?? 0),
     0
   );
-  const agreement = c.totalEngines > 0 ? c.agreeCount / c.totalEngines : 0;
   const confidence = CONF_SCORE[c.confidence] ?? 1;
+
+  // Agreement is corroboration, and a single engine corroborates nothing. The
+  // old agreeCount/totalEngines gave a lone engine 100% "agreement", so a
+  // one-vote signal could outscore a three-engine consensus. Scale the
+  // unanimity ratio by how many engines actually fired (capped at 3):
+  //   1 engine  -> 1/3 of the agreement credit
+  //   2 engines -> up to 2/3
+  //   3+ engines -> full credit when unanimous
+  const participation = Math.min(c.totalEngines, 3) / 3;
+  const agreement = c.totalEngines > 0 ? (c.agreeCount / c.totalEngines) * participation : 0;
 
   const risk = Math.abs(c.currentPrice - c.stopLoss);
   const reward = Math.abs(c.targetPrice - c.currentPrice);

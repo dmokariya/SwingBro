@@ -49,7 +49,14 @@ export interface WalkForwardRow {
   oosTrades: number;
   oosExpectancyR: number | null;
   oosWinRate: number | null;
-  /** Positive expectancy in-sample AND out-of-sample with enough trades each. */
+  /**
+   * Positive expectancy IN-SAMPLE with enough trades. Deliberately IS-only:
+   * the previous definition required a positive OOS as well, which sounds
+   * stricter but turns OOS into part of the selection criterion — every config
+   * that happened to survive OOS got stamped "trusted" and the briefing then
+   * picked the best of those BY OOS expectancy, reusing the holdout for ranking.
+   * OOS is reported, never selected on.
+   */
   trusted: boolean;
 }
 
@@ -94,10 +101,7 @@ export function walkForward(
     const isB = computeBucket("all", isT.map(toTracked));
     const oosB = computeBucket("all", oosT.map(toTracked));
     const trusted =
-      isT.length >= minIsTrades &&
-      oosT.length >= minIsTrades &&
-      (isB.expectancyR ?? -Infinity) > 0 &&
-      (oosB.expectancyR ?? -Infinity) > 0;
+      isT.length >= minIsTrades && (isB.expectancyR ?? -Infinity) > 0;
     return {
       config: r.config,
       label: describeConfig(r.config),

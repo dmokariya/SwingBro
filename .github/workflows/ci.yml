@@ -6,14 +6,43 @@ on:
   pull_request:
 
 jobs:
-  test:
+  check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 20
           cache: npm
+
       - run: npm ci
-      - run: npm run build
+
+      # Type-checks source AND tests. tsconfig.json excludes *.test.ts from the
+      # build, so the second pass (tsconfig.tests.json) is what catches broken
+      # tests before they run.
+      - run: npm run typecheck
+
       - run: npm test
+
+      - run: npm run smoke
+
+      - run: npm run build
+
+      - name: Verify the built server is runnable
+        run: |
+          test -f dist/index.js
+          test -f dist/server/views/index.html
+          # Boot the compiled server and confirm it answers, then stop it.
+          node dist/index.js &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:7070/api/candidates > /dev/null; then
+              echo "built server responded"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "built server did not respond within 30s" >&2
+          exit 1

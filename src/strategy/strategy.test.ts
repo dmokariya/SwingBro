@@ -53,6 +53,21 @@ test("expandGrid engine variants merge over the base weights", () => {
   assert.equal(configs[1].engines.LIQUIDITY_SWEEP, DEFAULT_CONFIG.engines.LIQUIDITY_SWEEP);
 });
 
+test("expandGrid drops expansions identical to the base config", () => {
+  const configs = expandGrid(DEFAULT_CONFIG, {
+    stopMultiple: [DEFAULT_CONFIG.stopMultiple],
+    targetMultiple: [DEFAULT_CONFIG.targetMultiple],
+  });
+  // One cartesian point, and it is the base itself — no duplicate runs.
+  assert.equal(configs.length, 1);
+});
+
+test("expandGrid drops an empty engines variant (the full book)", () => {
+  const configs = expandGrid(DEFAULT_CONFIG, { engines: [{}] });
+  // {} merges to the base weights, so it is the same strategy under a new name.
+  assert.equal(configs.length, 1);
+});
+
 test("applyMultiples scales distances symmetrically for BUY", () => {
   const c = candidate();
   const { stopLoss, targetPrice } = applyMultiples(c, {
