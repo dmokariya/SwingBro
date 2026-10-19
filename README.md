@@ -187,9 +187,22 @@ a non-runnable build cannot pass.
 
 ## Running under launchd
 
-Copy `launchd/com.swingbro.server.plist` to `~/Library/LaunchAgents/`, point its
-`ProgramArguments` at your checkout's `launchd/run.sh`, then `launchctl load` it.
-`run.sh` resolves the repo root and Node at runtime and rotates logs at 5 MB.
+macOS TCC denies launchd access to `~/Documents`, so the runner must live
+outside the checkout (installing it in the repo fails with `Operation not
+permitted`, exit 126):
+
+```bash
+mkdir -p ~/Library/Application\ Support/SwingBro
+cp launchd/run.sh ~/Library/Application\ Support/SwingBro/run.sh
+chmod +x ~/Library/Application\ Support/SwingBro/run.sh
+cp launchd/com.swingbro.server.plist ~/Library/LaunchAgents/
+# edit the two absolute paths in the installed plist to match your checkout
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.swingbro.server.plist
+```
+
+The runner resolves Node at runtime, takes the checkout path as its first
+argument, and rotates logs at 5 MB. Logs are written to `~/Library/Logs/SwingBro/`
+(not the checkout, for the same TCC reason).
 
 ## Known limitations
 

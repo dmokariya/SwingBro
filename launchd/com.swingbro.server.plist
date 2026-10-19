@@ -5,16 +5,24 @@
     <key>Label</key>
     <string>com.swingbro.server</string>
 
-    <!-- The wrapper resolves the repo root and Node at runtime, so this plist
-         carries no machine-specific absolute paths. Install with:
+    <!-- macOS TCC denies launchd permission to read a script inside ~/Documents
+         ("Operation not permitted", exit 126), so the runner is installed
+         outside it and the checkout path is passed as an argument. Install:
+
+           mkdir -p ~/Library/Application\ Support/SwingBro
+           cp launchd/run.sh ~/Library/Application\ Support/SwingBro/run.sh
+           chmod +x ~/Library/Application\ Support/SwingBro/run.sh
            cp launchd/com.swingbro.server.plist ~/Library/LaunchAgents/
-           # edit RunAtLoad/KeepAlive as desired, then
-           launchctl load ~/Library/LaunchAgents/com.swingbro.server.plist
-         Point ProgramArguments at your checkout's launchd/run.sh. -->
+           # edit the two paths below to match your checkout, then
+           launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.swingbro.server.plist
+
+         The runner resolves Node at runtime, writes logs to
+         ~/Library/Logs/SwingBro/ and rotates them at 5 MB. -->
     <key>ProgramArguments</key>
     <array>
         <string>/bin/sh</string>
-        <string>/Users/dinesh/Documents/GitHub/SwingBro/launchd/run.sh</string>
+        <string>/Users/dinesh/Library/Application Support/SwingBro/run.sh</string>
+        <string>/Users/dinesh/Documents/GitHub/SwingBro</string>
     </array>
 
     <key>RunAtLoad</key>
