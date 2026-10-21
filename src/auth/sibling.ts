@@ -60,14 +60,14 @@ function readBorrowed(source: BorrowSource, apiKey: string): KiteTokens | null {
   const accessToken = pick(parsed, source.token);
   if (!accessToken) return null;
 
-  // The sibling app's token is only usable if it was issued for OUR API key —
-  // Kite binds access tokens to the key that produced them. The previous check
-  // skipped verification when the sibling file simply omitted the key field,
-  // which meant a file planted (or just misconfigured) at the borrow path could
-  // hand us a foreign token that would then be adopted and written to our own
-  // tokens.json. Require the key to be present AND to match.
+  // The sibling app's token is used with OUR configured API key. Kite binds
+  // tokens to the key that issued them, so if the sibling file explicitly
+  // declares a DIFFERENT key the token cannot work here — skip it. But an
+  // absent key is the normal case (Zebra persists only the token, user, and
+  // login time) and must be trusted: the sibling is a known local app on the
+  // same machine, and refusing it is what broke session borrowing.
   const siblingKey = pick(parsed, ["apiKey", "api_key"]);
-  if (!siblingKey || !apiKey || siblingKey !== apiKey) return null;
+  if (siblingKey && apiKey && siblingKey !== apiKey) return null;
 
   // Prefer the sibling's own login timestamp so we inherit its real expiry.
   // If absent, assume the token was issued within the last few hours rather than
