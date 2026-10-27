@@ -90,6 +90,14 @@ export class KiteRateLimitError extends Error {
   }
 }
 
+/** A transient transport failure, safe to retry in the next scan pass. */
+export class KiteNetworkError extends Error {
+  constructor(message: string) {
+    super(message || "Kite API unreachable");
+    this.name = "KiteNetworkError";
+  }
+}
+
 function isRateLimited(status: number, message?: string, errorType?: string): boolean {
   return status === 429 || errorType === "TooManyRequests" || (!!message && /too many requests|rate limit/i.test(message));
 }
@@ -104,7 +112,7 @@ export async function kiteGet<T = any>(
   tokens: KiteTokens,
   path: string,
   params: Record<string, string | number> = {},
-  opts: { retries?: number } = {}
+  opts: { retries?: number; signal?: AbortSignal } = {}
 ): Promise<KiteResult<T>> {
   const retries = opts.retries ?? 0;
   const qs = new URLSearchParams(
@@ -123,7 +131,11 @@ export async function kiteGet<T = any>(
           "X-Kite-Version": KITE_VERSION,
           Accept: "application/json",
         },
-        signal: AbortSignal.timeout(15000),
+        // Per-request timeout plus an optional scan-level signal, so a hung
+        // scan can be cancelled instead of blocking the next scheduled slot.
+        signal: opts.signal
+          ? AbortSignal.any([AbortSignal.timeout(15000), opts.signal])
+          : AbortSignal.timeout(15000),
       });
 
       const body: any = await http.json().catch(() => null);
@@ -144,6 +156,9 @@ export async function kiteGet<T = any>(
         };
       }
     } catch (e: any) {
+      // A watchdog abort is final; do not retry it like a transient network
+      // error, or cancellation would just extend the hang.
+      if (opts.signal?.aborted) throw new Error("Scan cancelled after watchdog timeout.");
       res = { ok: false, status: 0, errorType: "NetworkException", message: e.message };
     }
 

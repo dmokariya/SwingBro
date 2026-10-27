@@ -4,12 +4,15 @@ import type { TrackedTrade, TradeSummary } from "../tracker/trades.js";
 import type { Scorecard } from "../analytics/scorecard.js";
 import type { WalkForwardResult } from "../backtest/research.js";
 import type { BacktestReport } from "../backtest/run.js";
+import { strategyFingerprint, type StrategyConfig } from "../strategy/config.js";
 import { isSameISTDay, tradingDaysBetween } from "../time.js";
 
 export interface BriefingScan {
   scannedAt: string;
   scanned: number;
   failed: number;
+  failedSymbols?: string[];
+  universe?: number;
   context?: MarketContext;
   gated?: number;
   liquidityFiltered?: number;
@@ -30,6 +33,7 @@ export interface BriefingInput {
   scorecard: Scorecard;
   walkforward: WalkForwardResult | null;
   report: BacktestReport | null;
+  strategy: StrategyConfig | null;
 }
 
 export interface BriefingSection {
@@ -82,6 +86,15 @@ export function buildBriefing(input: BriefingInput): Briefing {
       bits.push(
         `Breadth is ${breadthPct}% (share of names above their 50-day average), ` +
           `so the tape reads ${ctx.regime}.`
+      );
+    }
+    if (scan.failed > 0) {
+      const missing = scan.failedSymbols?.slice(0, 5).join(", ");
+      bits.push(
+        `Scan was partial: ${scan.failed} of ${
+          scan.universe ?? scan.scanned + scan.failed
+        } symbols failed${missing ? ` (${missing}${scan.failed > 5 ? ", ..." : ""})` : ""}. ` +
+          `Breadth and candidates use ${scan.scanned} names.`
       );
     }
     if (scan.gated) {
@@ -209,9 +222,24 @@ export function buildBriefing(input: BriefingInput): Briefing {
           `${selectedRow.oosWinRate != null ? `, ${selectedRow.oosWinRate.toFixed(0)}% wins` : ""}. ` +
           `OOS is a check, not a ranking — a weak OOS number means the in-sample edge did not generalize.`
       );
+      if (selectedRow.isExpectancyR === null || selectedRow.isExpectancyR <= 0) {
+        research.push(
+          "No config cleared a positive in-sample expectancy floor under the current simulator. " +
+            "Treat every live setup as unvalidated and paper-trade only until a fresh walk-forward finds an edge."
+        );
+      }
     } else {
       research.push(
         `Walk-forward split at ${wf.splitDate.slice(0, 10)}; no config cleared the in-sample trade floor.`
+      );
+    }
+  }
+  if (wf && input.strategy) {
+    const live = strategyFingerprint(input.strategy);
+    if (live !== strategyFingerprint(wf.selectedConfig)) {
+      research.push(
+        `Live strategy ${input.strategy.name} differs from the walk-forward selection ` +
+          `${wf.selectedConfig.name}; live results may not match the validated config.`
       );
     }
   }
@@ -223,6 +251,12 @@ export function buildBriefing(input: BriefingInput): Briefing {
       }. Sample is the current Nifty 500 list replayed over history (survivorship bias), ` +
         `with a flat round-trip cost deducted.`
     );
+    if (input.strategy && strategyFingerprint(input.report.config) !== strategyFingerprint(input.strategy)) {
+      research.push(
+        `Note: that backtest used ${input.report.config.name}, not the live ${input.strategy.name}; ` +
+          `rerun it to validate the live config.`
+      );
+    }
   }
   if (research.length) sections.push({ title: "Research", lines: research });
 

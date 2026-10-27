@@ -1,4 +1,4 @@
-import { istDayOfWeek, istMinutesOfDay } from "../time.js";
+import { istDateStr, istDayOfWeek, istMidnight, istMinutesOfDay } from "../time.js";
 import { getAuthState } from "../auth/watcher.js";
 
 // Injected by the server so scheduled scans go through the same path as manual
@@ -34,31 +34,81 @@ export function isScanSlot(now: Date = new Date(), windowMin = 3): boolean {
   return SCAN_SLOTS_IST.some((slot) => minutes >= slot && minutes < slot + windowMin);
 }
 
+export interface DueScanSlot {
+  /** Minutes since IST midnight. */
+  slot: number;
+  /** Start of the slot as an absolute instant. */
+  at: Date;
+  /** True when this run is making up for a slot missed while asleep/offline. */
+  catchUp: boolean;
+}
+
+/**
+ * Pick the most recent slot that has started today and has not been covered by
+ * a scan yet. Unlike the old 3-minute window this keeps a slot "due" until it
+ * runs, so a Mac waking at 12:32 still scans instead of waiting for 15:15.
+ * `lastScanAt` also prevents a restart just after a successful (manual or
+ * scheduled) scan from scanning the same slot twice.
+ */
+export function selectDueSlot(
+  now: Date = new Date(),
+  lastScanAt: Date | null = null
+): DueScanSlot | null {
+  if (!isMarketOpen(now)) return null;
+
+  const minutes = istMinutesOfDay(now);
+  let slot: number | undefined;
+  for (const candidate of SCAN_SLOTS_IST) {
+    if (minutes >= candidate) slot = candidate;
+  }
+  if (slot === undefined) return null;
+
+  const at = new Date(istMidnight(now).getTime() + slot * 60_000);
+  if (lastScanAt && lastScanAt.getTime() >= at.getTime()) return null;
+
+  return { slot, at, catchUp: !isScanSlot(now) };
+}
+
 const TICK_MS = 60 * 1000;
 let intervalId: ReturnType<typeof setInterval> | null = null;
 let lastSlotFired = "";
+let lastSkippedSlot = "";
+
+// Injected by the server: a scan that already succeeded after this slot means
+// the slot is covered (including a manual scan).
+type LastScanAtProvider = () => Date | null;
+let getLastScanAt: LastScanAtProvider = () => null;
+
+export function setLastScanAtProvider(fn: LastScanAtProvider) {
+  getLastScanAt = fn;
+}
 
 export async function tickScheduler(now: Date = new Date()): Promise<void> {
-  if (!isMarketOpen(now)) return;
+  const due = selectDueSlot(now, getLastScanAt());
+  if (!due) return;
 
-  // Fire at most once per slot per day, even if the process restarts inside
-  // the window or the timer ticks twice.
-  const minutes = istMinutesOfDay(now);
-  const slot = SCAN_SLOTS_IST.find((s) => minutes >= s && minutes < s + 3);
-  if (slot === undefined) return;
-  const slotKey = `${now.toISOString().slice(0, 10)}:${slot}`;
+  // Fire at most once per slot per day. The slot key is IST-based so a UTC
+  // date boundary cannot collapse two different sessions into one.
+  const slotKey = `${istDateStr(now)}:${due.slot}`;
   if (slotKey === lastSlotFired) return;
-  lastSlotFired = slotKey;
 
   // A stale token would fail anyway; skipping keeps the log clean and avoids
-  // burning rate-limit budget on guaranteed 401s.
+  // burning rate-limit budget on guaranteed 401s. Do not mark the slot fired:
+  // if the session becomes live later in the day, the next tick catches up.
   const auth = getAuthState();
   if (auth.configured && !auth.authenticated) {
-    console.log(`Scheduled scan skipped: session not live (${auth.message}).`);
+    if (slotKey !== lastSkippedSlot) {
+      console.log(`Scheduled scan skipped: session not live (${auth.message}).`);
+      lastSkippedSlot = slotKey;
+    }
     return;
   }
 
-  console.log(`Scheduled scan starting (IST slot ${Math.floor(slot / 60)}:${String(slot % 60).padStart(2, "0")}).`);
+  lastSlotFired = slotKey;
+  const label = `${Math.floor(due.slot / 60)}:${String(due.slot % 60).padStart(2, "0")}`;
+  console.log(
+    `Scheduled scan starting (IST slot ${label}${due.catchUp ? ", catch-up after missed slot" : ""}).`
+  );
   try {
     await runner?.("scheduled");
   } catch (e) {

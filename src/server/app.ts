@@ -27,6 +27,8 @@ import {
   summarize,
 } from "../tracker/trades.js";
 import { dataFile, readJson, writeJson } from "../storage.js";
+import { loadStrategyConfig } from "../strategy/config.js";
+import { notify } from "../notify.js";
 
 const CANDIDATES_FILE = dataFile("candidates.json");
 const HISTORY_FILE = dataFile("history.json");
@@ -43,6 +45,8 @@ export interface ScanMeta {
   scanned: number;
   failed: number;
   errors: string[];
+  /** Every symbol that could not be scanned, so partial coverage is visible. */
+  failedSymbols?: string[];
   rateLimited: boolean;
   universe: number;
   candidateCount?: number;
@@ -51,6 +55,7 @@ export interface ScanMeta {
   context?: MarketContext;
   gated?: number;
   liquidityFiltered?: number;
+  confidenceFiltered?: number;
 }
 
 export interface HistoryEntry {
@@ -92,6 +97,11 @@ let scanInFlight = false;
 export function isScanning() {
   return scanInFlight;
 }
+
+// A full scan is paced at ~3 requests/second, so ~3 minutes is normal. Ten
+// minutes means the run is wedged (network stall, retry storm) and must not be
+// allowed to block every later scheduled slot.
+const SCAN_TIMEOUT_MS = Number(process.env.SCAN_TIMEOUT_MS) || 10 * 60 * 1000;
 
 export interface ScanJob {
   id: string;
@@ -138,6 +148,16 @@ function startScan(trigger: string): ScanJob {
 }
 
 async function runScanJob(job: ScanJob) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+    const minutes = Math.round(SCAN_TIMEOUT_MS / 60_000);
+    console.error(`Scan watchdog: ${job.trigger} scan exceeded ${minutes} min; cancelling.`);
+    notify("SwingBro: scan timed out", `A ${job.trigger} scan exceeded ${minutes} minutes and was cancelled.`);
+  }, SCAN_TIMEOUT_MS);
+
   try {
     const auth = await checkAuth();
     if (!auth.authenticated) throw new Error(auth.message);
@@ -145,34 +165,68 @@ async function runScanJob(job: ScanJob) {
     const tokens = loadTokens();
     if (!tokens?.access_token) throw new Error("No token available.");
 
-    const { candidates, scanned, failed, errors, rateLimited, context, gated, liquidityFiltered } =
-      await scanAll(tokens);
+    const {
+      candidates,
+      scanned,
+      failed,
+      failedSymbols,
+      errors,
+      rateLimited,
+      context,
+      gated,
+      liquidityFiltered,
+      confidenceFiltered,
+    } = await scanAll(tokens, { signal: controller.signal });
     const scannedAt = new Date().toISOString();
     const meta = {
       scannedAt,
       scanned,
       failed,
+      failedSymbols,
       errors,
       rateLimited,
       universe: UNIVERSE,
       context,
       gated,
       liquidityFiltered,
+      confidenceFiltered,
     };
+
+    if (failed > 0) {
+      console.warn(
+        `Scan incomplete: ${failed}/${UNIVERSE} symbols failed; breadth and ` +
+          `candidates use ${scanned}. First: ${failedSymbols.slice(0, 10).join(", ")}` +
+          `${failed > 10 ? ", ..." : ""}`
+      );
+    }
 
     saveCandidates(candidates);
     saveScanMeta(meta);
     appendHistory({ scannedAt, count: candidates.length, scanned, failed, trigger: job.trigger });
 
     const trades = await recordCandidates(candidates);
-    const openTrades = trades.filter((t) => t.status === "tracking" || t.status === "pending").length;
+    const openBeforeRefresh = trades.filter(
+      (t) => t.status === "tracking" || t.status === "pending"
+    ).length;
 
     // Re-price open trades so the tracker reflects the latest bar. A failure here
-    // must not invalidate a scan that already succeeded.
+    // must not invalidate a scan that already succeeded — except a watchdog
+    // abort, which must surface rather than be swallowed.
     try {
-      await refreshPrices(tokens);
-    } catch {
+      await refreshPrices(tokens, { signal: controller.signal });
+    } catch (e) {
+      if (controller.signal.aborted) throw e;
       /* tracker stays at its last known prices */
+    }
+
+    // Read the ledger back after the refresh: resolutions that happened during
+    // it must be reflected in the count we report, or the log and trades.json
+    // disagree (which made a past scan look like it had lost entries).
+    const openTrades = loadTrades().filter(
+      (t) => t.status === "tracking" || t.status === "pending"
+    ).length;
+    if (openTrades !== openBeforeRefresh) {
+      console.log(`Tracker resolved ${openBeforeRefresh - openTrades} trade(s) during this scan.`);
     }
 
     job.meta = { ...meta, candidateCount: candidates.length, openTrades };
@@ -184,9 +238,13 @@ async function runScanJob(job: ScanJob) {
     );
   } catch (e) {
     job.state = "error";
-    job.error = e instanceof Error ? e.message : "Scan failed";
+    const reason = e instanceof Error ? e.message : "Scan failed";
+    job.error = timedOut
+      ? `Scan exceeded ${Math.round(SCAN_TIMEOUT_MS / 60_000)} minutes and was cancelled.`
+      : reason;
     console.error(`Scan failed (${job.trigger}):`, job.error);
   } finally {
+    clearTimeout(watchdog);
     job.finishedAt = new Date().toISOString();
     scanInFlight = false;
   }
@@ -330,6 +388,7 @@ router.get(
         scorecard: buildScorecard(trades),
         walkforward: readJson<WalkForwardResult | null>(WF_FILE, null),
         report: loadBacktestReport(),
+        strategy: loadStrategyConfig(),
       })
     );
   })

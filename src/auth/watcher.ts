@@ -5,8 +5,10 @@ import {
   KiteTokens,
 } from "../auth/kite.js";
 import { refreshFromSibling } from "../auth/sibling.js";
+import { notify } from "../notify.js";
 
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
+const INITIAL_CHECKED_AT = new Date(0).toISOString();
 
 export interface AuthState {
   configured: boolean;
@@ -32,11 +34,38 @@ let state: AuthState = {
   userId: null,
   obtainedAt: null,
   expiresAt: null,
-  checkedAt: new Date(0).toISOString(),
+  checkedAt: INITIAL_CHECKED_AT,
   message: "Not checked yet",
 };
 
 let timer: ReturnType<typeof setInterval> | null = null;
+let lastExpiryWarnedFor: string | null = null;
+
+function logAuthTransition(
+  wasAuthenticated: boolean,
+  next: AuthState,
+  tokens: KiteTokens | null
+) {
+  if (wasAuthenticated && !next.authenticated) {
+    console.warn(`Kite session lost: ${next.message}`);
+  }
+
+  if (!next.authenticated || !next.expiresAt) return;
+  const msLeft = new Date(next.expiresAt).getTime() - Date.now();
+  const tokenKey = tokens?.obtained_at ?? next.obtainedAt;
+  if (msLeft > 0 && msLeft <= 2 * 60 * 60 * 1000 && tokenKey && tokenKey !== lastExpiryWarnedFor) {
+    const minutes = Math.max(1, Math.round(msLeft / 60_000));
+    console.warn(
+      `Kite session expires in ${minutes} min ` +
+        `(${next.expiresAt}); re-login before then or scheduled scans will stop.`
+    );
+    notify(
+      "SwingBro: Kite session expires soon",
+      `The Kite session expires in ${minutes} min (${next.expiresAt}). Re-login before then or scheduled scans will be skipped.`
+    );
+    lastExpiryWarnedFor = tokenKey;
+  }
+}
 /**
  * In-flight check, shared by concurrent callers. The old `if (checking) return
  * state` returned a possibly-stale snapshot and — worse — let a second caller
@@ -63,7 +92,42 @@ function describe(tokens: KiteTokens | null): string {
   return `Token valid until ${expiry.toISOString()} (${source}).`;
 }
 
+// Alert once per losing transition. A daily Kite token expiring is normal, but
+// silently losing the session means every scheduled scan is skipped until a
+// human notices — exactly what happened while the app was left unattended.
+let lastAlertKey: string | null = null;
+
+function alertIfSessionLost(previous: AuthState, next: AuthState): void {
+  if (next.authenticated) {
+    lastAlertKey = null;
+    return;
+  }
+  if (!next.configured) return;
+
+  const key = next.expired
+    ? `expired:${next.expiresAt ?? "unknown"}`
+    : next.rejected
+    ? `rejected:${next.message}`
+    : null;
+  if (!key || key === lastAlertKey) return;
+
+  // Skip the first check when the app boots with no token at all; that is a
+  // normal fresh install, not a lost session. A token that was live and has
+  // now expired/rejected still alerts.
+  const firstCheck = previous.checkedAt === INITIAL_CHECKED_AT;
+  if (firstCheck && !next.expired && !next.rejected) return;
+
+  lastAlertKey = key;
+  notify(
+    "SwingBro: Kite session lost",
+    `${next.message} Scheduled scans will be skipped until a live session is available.`
+  );
+}
+
 async function doCheck(): Promise<AuthState> {
+  const previous = state;
+  const wasAuthenticated = state.authenticated;
+
   // Re-read the sibling session first; if that app has re-logged in, the token
   // in our own file is stale and should be replaced.
   const { tokens, adopted, from } = refreshFromSibling();
@@ -82,6 +146,8 @@ async function doCheck(): Promise<AuthState> {
       checkedAt: new Date().toISOString(),
       message: "No token. Log in to Kite.",
     };
+    logAuthTransition(wasAuthenticated, state, null);
+    alertIfSessionLost(previous, state);
     return state;
   }
 
@@ -110,6 +176,8 @@ async function doCheck(): Promise<AuthState> {
     checkedAt: new Date().toISOString(),
     message,
   };
+  logAuthTransition(wasAuthenticated, state, tokens);
+  alertIfSessionLost(previous, state);
   return state;
 }
 

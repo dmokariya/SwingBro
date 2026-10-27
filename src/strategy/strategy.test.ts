@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { Candidate, SignalResult } from "../engine/signals.js";
-import { applyMultiples, DEFAULT_CONFIG, expandGrid } from "./config.js";
+import { applyMultiples, DEFAULT_CONFIG, expandGrid, strategyFingerprint } from "./config.js";
 import { scoreCandidate } from "./score.js";
 
 function signal(engine: string, signalType: "BUY" | "SELL", weight = 1): SignalResult {
@@ -125,4 +125,15 @@ test("disabling an engine lowers the score it drives", () => {
 
 test("non-directional candidates score zero", () => {
   assert.equal(scoreCandidate(candidate({ finalSignal: "CONFLICT" }), DEFAULT_CONFIG), 0);
+});
+
+test("fingerprints treat absent optional fields as the loader defaults", () => {
+  const older = { ...DEFAULT_CONFIG, name: "older" } as Partial<typeof DEFAULT_CONFIG>;
+  delete older.minConfidence;
+  delete older.maxConcurrentPositions;
+
+  assert.equal(
+    strategyFingerprint(older as typeof DEFAULT_CONFIG),
+    strategyFingerprint({ ...DEFAULT_CONFIG, name: "current" })
+  );
 });

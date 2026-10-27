@@ -136,6 +136,8 @@ first.
 | `REGIME_GATE` | `on` | Set `off` to keep BUY signals in risk-off markets |
 | `BREAKEVEN_AT_R` | `0` | Manual override for moving the stop to entry (config value is used otherwise) |
 | `SWINGBRO_COST_PCT` | `0.4` | Round-trip cost in percent |
+| `SCAN_TIMEOUT_MS` | `600000` | Cancel a scan that runs longer than this (10 min); a notification is sent |
+| `SWINGBRO_NOTIFY` | `on` | Set `off` to suppress macOS desktop notifications |
 
 State lives in `~/.swingbro/` (tokens, candidates, trades, history, backtest
 report and cache). Corrupt JSON is quarantined as `*.corrupt-<timestamp>` rather

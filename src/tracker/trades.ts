@@ -62,6 +62,18 @@ export function loadTrades(): TrackedTrade[] {
 }
 
 function saveTrades(trades: TrackedTrade[]): void {
+  // Resolving a trade changes its status; it must never remove an entry. A
+  // shrinking ledger means a stale writer or a bug, so preserve the previous
+  // bytes before overwriting instead of silently losing history.
+  const existing = readJson<TrackedTrade[]>(TRADES_FILE, []);
+  if (existing.length > trades.length) {
+    const backup = dataFile(`trades.shrink-${Date.now()}.json`);
+    writeJson(backup, existing);
+    console.error(
+      `Ledger shrink detected (${existing.length} -> ${trades.length}); ` +
+        `previous ledger saved to ${backup}.`
+    );
+  }
   writeJson(TRADES_FILE, trades);
 }
 
@@ -288,7 +300,11 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * high/low is used to decide whether a stop or target was actually touched.
  * Only symbols with an open trade are fetched, so this stays cheap.
  */
-export async function refreshPrices(tokens: KiteTokens): Promise<{ updated: number; failed: number }> {
+export async function refreshPrices(
+  tokens: KiteTokens,
+  options: { signal?: AbortSignal } = {}
+): Promise<{ updated: number; failed: number }> {
+  const { signal } = options;
   const trades = loadTrades();
   const open = trades.filter((t) => t.status === "tracking" || t.status === "pending");
   if (!open.length) return { updated: 0, failed: 0 };
@@ -307,6 +323,7 @@ export async function refreshPrices(tokens: KiteTokens): Promise<{ updated: numb
   let lastCall = 0;
 
   for (const [symbol, group] of bySymbol) {
+    if (signal?.aborted) throw new Error("Price refresh cancelled after watchdog timeout.");
     const inst = NIFTY_500.find((i) => i.symbol === symbol);
     if (!inst) {
       failed++;
@@ -329,7 +346,7 @@ export async function refreshPrices(tokens: KiteTokens): Promise<{ updated: numb
         tokens,
         `/instruments/historical/${inst.token}/day`,
         { from: istDateStr(from), to: istDateStr(to) },
-        { retries: 2 }
+        { retries: 2, signal }
       );
       if (!res.ok || !res.data?.candles?.length) {
         failed++;
@@ -385,6 +402,7 @@ export async function refreshPrices(tokens: KiteTokens): Promise<{ updated: numb
         saveTrades(live);
       });
     } catch (e) {
+      if (signal?.aborted) throw e;
       failed++;
     }
   }

@@ -82,8 +82,8 @@ export type Grid = Partial<{
   engines: EngineWeights[];
 }>;
 
-/** Stable identity for a config, used to drop duplicate expansions. */
-function configKey(c: StrategyConfig): string {
+/** Stable identity for a config, used to drop duplicate expansions and detect drift. */
+export function strategyFingerprint(c: StrategyConfig): string {
   return JSON.stringify({
     engines: Object.keys(c.engines)
       .sort()
@@ -93,8 +93,10 @@ function configKey(c: StrategyConfig): string {
     maxTargetPct: c.maxTargetPct,
     topNPerDay: c.topNPerDay,
     minScore: c.minScore,
-    minConfidence: c.minConfidence,
-    maxConcurrentPositions: c.maxConcurrentPositions,
+    // Research artefacts saved before these fields existed omit them; compare
+    // against the same defaults loadStrategyConfig() would apply.
+    minConfidence: c.minConfidence ?? DEFAULT_CONFIG.minConfidence,
+    maxConcurrentPositions: c.maxConcurrentPositions ?? DEFAULT_CONFIG.maxConcurrentPositions,
     regimeGate: c.regimeGate,
     minTurnover: c.minTurnover,
     breakevenAtR: c.breakevenAtR,
@@ -136,7 +138,7 @@ export function expandGrid(base: StrategyConfig, grid: Grid): StrategyConfig[] {
   const seen = new Set<string>();
   const unique: StrategyConfig[] = [];
   for (const c of configs) {
-    const key = configKey(c);
+    const key = strategyFingerprint(c);
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(c);

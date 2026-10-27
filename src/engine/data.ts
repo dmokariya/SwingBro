@@ -1,4 +1,9 @@
-import { KiteTokens, KiteRateLimitError, RATE_LIMITED } from "../auth/kite.js";
+import {
+  KiteNetworkError,
+  KiteTokens,
+  KiteRateLimitError,
+  RATE_LIMITED,
+} from "../auth/kite.js";
 import { fetchCandles, detectSignal, Candle, Candidate } from "./signals.js";
 import { NIFTY_500 } from "./nifty500.js";
 import { computeContext, symbolStats, MarketContext } from "./context.js";
@@ -50,7 +55,10 @@ export interface ScanResult {
   scanned: number;
   failed: number;
   rateLimited: boolean;
+  /** First few error messages, for display. */
   errors: string[];
+  /** Every symbol that could not be scanned, so partial coverage is explicit. */
+  failedSymbols: string[];
   /** Market context computed from the scanned universe. */
   context: MarketContext;
   /** BUY candidates withheld because the market was risk-off. */
@@ -61,7 +69,17 @@ export interface ScanResult {
   confidenceFiltered: number;
 }
 
-export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
+export interface ScanOptions {
+  /** Watchdog signal; aborts the scan if the caller's deadline expires. */
+  signal?: AbortSignal;
+}
+
+export async function scanAll(tokens: KiteTokens, options: ScanOptions = {}): Promise<ScanResult> {
+  const { signal } = options;
+  const assertLive = () => {
+    if (signal?.aborted) throw new Error("Scan cancelled after watchdog timeout.");
+  };
+
   nextSlot = 0;
   resetPace();
 
@@ -78,6 +96,7 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
   const failedSymbols = new Set<string>();
   const errors: string[] = [];
   let rateLimited = false;
+  let networkErrors = 0;
 
   // Each pass walks the symbols still missing data, paced and retried.
   for (let pass = 0; pass < 3 && pending.length; pass++) {
@@ -85,9 +104,10 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
     pending = [];
 
     for (const inst of retryList) {
+      assertLive();
       await pace();
       try {
-        const candles = await fetchCandles(tokens, inst.token, undefined, FAST_RETRIES);
+        const candles = await fetchCandles(tokens, inst.token, undefined, FAST_RETRIES, signal);
         if (candles) {
           candlesBySymbol.set(inst.symbol, candles);
           failedSymbols.delete(inst.symbol);
@@ -95,14 +115,24 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
           pending.push(inst);
         }
       } catch (e) {
+        assertLive();
         const message = e instanceof Error ? e.message : String(e);
         if (e instanceof KiteRateLimitError || message === RATE_LIMITED) {
           rateLimited = true;
           backOff();
           pending.push(inst);
+        } else if (e instanceof KiteNetworkError) {
+          // Transient transport failure: retry on the next scan pass instead of
+          // permanently dropping the symbol from breadth and candidate ranking.
+          networkErrors++;
+          pending.push(inst);
+          if (pass === 0 && errors.length < 20) errors.push(`${inst.symbol}: ${message}`);
         } else {
           failedSymbols.add(inst.symbol);
-          if (errors.length < 5) errors.push(`${inst.symbol}: ${message}`);
+          // Keep a bounded sample of messages for the dashboard; the full
+          // failed-symbol list is returned separately so a 67-symbol partial
+          // scan is not reduced to five anonymous failures.
+          if (errors.length < 20) errors.push(`${inst.symbol}: ${message}`);
         }
       }
     }
@@ -219,10 +249,13 @@ export async function scanAll(tokens: KiteTokens): Promise<ScanResult> {
     });
   }
 
+  const missing = [...new Set([...failedSymbols, ...pending.map((inst) => inst.symbol)])];
+
   return {
     candidates,
     scanned: candlesBySymbol.size,
-    failed: failedSymbols.size + pending.length,
+    failed: missing.length,
+    failedSymbols: missing,
     rateLimited,
     errors,
     context,

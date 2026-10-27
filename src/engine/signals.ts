@@ -1,4 +1,4 @@
-import { KiteTokens, kiteGet } from "../auth/kite.js";
+import { KiteNetworkError, KiteTokens, kiteGet } from "../auth/kite.js";
 import { calculateAnchoredVwap, detectLiquiditySweep } from "./avwap.js";
 import { istDateStr, isSameISTDay } from "../time.js";
 
@@ -72,7 +72,8 @@ export async function fetchCandles(
   tokens: KiteTokens,
   token: number,
   days: number = 120,
-  retries: number = 0
+  retries: number = 0,
+  signal?: AbortSignal
 ): Promise<Candle[] | null> {
   const to = new Date();
   const from = new Date();
@@ -82,10 +83,19 @@ export async function fetchCandles(
     tokens,
     `/instruments/historical/${token}/day`,
     { from: istDateStr(from), to: istDateStr(to) },
-    { retries }
+    { retries, signal }
   );
 
-  if (!res.ok) throw new Error(res.message || `HTTP ${res.status}`);
+  if (!res.ok) {
+    // Preserve transport failures as a distinct type: the scanner retries
+    // those on its next pass, while a permanent per-symbol error is not
+    // retried. Losing the type here turned a transient network blip into 67
+    // permanently missing symbols.
+    if (res.errorType === "NetworkException") {
+      throw new KiteNetworkError(res.message || "Kite API unreachable");
+    }
+    throw new Error(res.message || `HTTP ${res.status}`);
+  }
 
   const candles: Candle[] = (res.data?.candles || []).map((c: any[]) => ({
     date: new Date(c[0]).getTime(),

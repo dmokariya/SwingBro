@@ -3,8 +3,8 @@ import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import { dirname } from "path";
-import scanRouter, { launchScan } from "./server/app.js";
-import { startScheduler, setScanRunner } from "./scheduler/scan.js";
+import scanRouter, { launchScan, loadHistory } from "./server/app.js";
+import { startScheduler, setScanRunner, setLastScanAtProvider } from "./scheduler/scan.js";
 import { startAuthWatcher, checkAuth } from "./auth/watcher.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -77,6 +77,14 @@ app.listen(PORT, HOST, async () => {
   // Scheduled scans reuse the manual path so both persist results, log trades
   // and re-price the tracker.
   setScanRunner((trigger) => launchScan(trigger));
+
+  // A successful scan after a slot means that slot is already covered, even if
+  // it was a manual one. This also stops a restart from re-running the slot.
+  setLastScanAtProvider(() => {
+    const history = loadHistory();
+    const last = history[history.length - 1];
+    return last ? new Date(last.scannedAt) : null;
+  });
 
   // The scheduler always runs; each tick re-checks auth before doing any work.
   startScheduler();
