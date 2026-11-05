@@ -3,7 +3,7 @@ import { NIFTY_500 } from "../engine/nifty500.js";
 import { loadTokens } from "../auth/kite.js";
 import { refreshFromSibling } from "../auth/sibling.js";
 import { dataFile, writeJson } from "../storage.js";
-import { loadStrategyConfig, type Grid, type StrategyConfig } from "../strategy/config.js";
+import { expandGrid, loadStrategyConfig, type Grid, type StrategyConfig } from "../strategy/config.js";
 import type { EngineWeights } from "../engine/signals.js";
 import { loadDailyHistory } from "./fetch.js";
 import { runConfigs } from "./engine.js";
@@ -14,6 +14,7 @@ import {
   type BacktestInstrument,
 } from "./run.js";
 import { sweep, walkForward } from "./research.js";
+import { formatForwardPaper, forwardPaper, type ForwardFilter } from "./forward.js";
 import { formatReport, formatSweep, formatWalkForward } from "./report.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -99,6 +100,13 @@ async function main() {
   const to = arg("to") ? new Date(arg("to") as string) : new Date();
   const entry = arg("entry") === "close" ? "close" : "nextOpen";
   const noCache = flag("no-cache");
+  const offline = flag("offline");
+  const cacheDays = Number(arg("cache-max-age-days"));
+  const maxAgeMs = offline
+    ? Number.POSITIVE_INFINITY
+    : Number.isFinite(cacheDays) && cacheDays >= 0
+    ? cacheDays * DAY_MS
+    : undefined;
 
   if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
     console.error("Invalid --from/--to; expected YYYY-MM-DD.");
@@ -125,7 +133,7 @@ async function main() {
     const wait = Math.max(0, last + 340 - Date.now());
     if (wait) await sleep(wait);
     last = Date.now();
-    return loadDailyHistory(tokens, token, from, to, { noCache });
+    return loadDailyHistory(tokens, token, from, to, { noCache, maxAgeMs });
   };
 
   const { dataset, failed } = await loadDataset(instruments, load, (done, total, symbol) => {
@@ -134,6 +142,51 @@ async function main() {
 
   const base = applyOverrides(loadStrategyConfig());
   const opts: EntryOptions = { entry };
+
+  if (flag("forward")) {
+    const sinceArg = arg("since");
+    const since = sinceArg
+      ? new Date(sinceArg)
+      : new Date(to.getTime() - 180 * DAY_MS);
+    if (Number.isNaN(since.getTime())) {
+      console.error("Invalid --since; expected YYYY-MM-DD.");
+      process.exit(1);
+    }
+
+    const planEngines = Number(arg("plan-engines"));
+    const planStop = Number(arg("plan-stop"));
+    const planTarget = Number(arg("plan-target"));
+    const filter: ForwardFilter = {
+      ...(Number.isFinite(planEngines) && planEngines > 0 ? { engineCount: planEngines } : {}),
+      ...(Number.isFinite(planStop) ? { stopMultiple: planStop } : {}),
+      ...(Number.isFinite(planTarget) ? { targetMultiple: planTarget } : {}),
+    };
+    const topNs = (arg("plan-topn") ?? "0,5,10")
+      .split(",")
+      .map((v) => Number(v.trim()))
+      .filter((v) => Number.isFinite(v) && v >= 0);
+    const configs = expandGrid(base, {
+      stopMultiple: [Number.isFinite(planStop) ? planStop : 1],
+      targetMultiple: [Number.isFinite(planTarget) ? planTarget : 1],
+      topNPerDay: topNs.length ? topNs : [0, 5, 10],
+    });
+    const result = forwardPaper(
+      dataset,
+      base,
+      configs,
+      {
+        splitDate: since,
+        minForwardMonths: Number(arg("min-forward-months")) || 6,
+        minIsTrades: Number(arg("min-is-trades")) || 30,
+        topK: Number(arg("plan-topk")) || 3,
+        filter,
+      },
+      { entry, breakevenAtR: base.breakevenAtR }
+    );
+    console.log(`\n${formatForwardPaper(result)}`);
+    writeJson(dataFile("last-forward-paper.json"), result);
+    return;
+  }
 
   if (flag("sweep")) {
     const { rows } = sweep(dataset, base, DEFAULT_GRID, opts);

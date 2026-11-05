@@ -1,10 +1,10 @@
 import { KiteTokens, kiteGet } from "../auth/kite.js";
 import type { Candidate } from "../engine/signals.js";
 import { NIFTY_500 } from "../engine/nifty500.js";
-import { dataFile, readJson, writeJson } from "../storage.js";
+import { backupFile, dataFile, readJson, writeJson } from "../storage.js";
 import { touchOutcome } from "./levels.js";
 import { addTradingDays, isSameISTDay, istDateStr, tradingDaysBetween } from "../time.js";
-import { applyCosts } from "../costs.js";
+import { applyCosts, tradeCostPct } from "../costs.js";
 import { loadStrategyConfig } from "../strategy/config.js";
 
 const TRADES_FILE = dataFile("trades.json");
@@ -34,8 +34,10 @@ export interface TrackedTrade {
   status: TradeStatus;
   lastPrice: number | null;
   lastPriceAt: string | null;
-  /** Direction-aware return: positive means the call was right. */
+  /** Direction-aware return, net of realistic round-trip costs. */
   pnlPct: number | null;
+  /** Same return before costs, so the cost drag can be measured in R. */
+  pnlPctGross?: number | null;
   closedAt: string | null;
   /** Completed bars held since the fill bar; expiry fires at durationDays. */
   barsHeld?: number;
@@ -67,7 +69,7 @@ function saveTrades(trades: TrackedTrade[]): void {
   // bytes before overwriting instead of silently losing history.
   const existing = readJson<TrackedTrade[]>(TRADES_FILE, []);
   if (existing.length > trades.length) {
-    const backup = dataFile(`trades.shrink-${Date.now()}.json`);
+    const backup = backupFile(`trades.shrink-${Date.now()}.json`);
     writeJson(backup, existing);
     console.error(
       `Ledger shrink detected (${existing.length} -> ${trades.length}); ` +
@@ -147,13 +149,19 @@ export interface Bar {
   close: number;
 }
 
-/** Direction-aware return for a price; positive means the call was right. */
-function pnlAt(trade: TrackedTrade, price: number): number {
+/** Direction-aware gross return for a price; positive means the call was right. */
+function grossPnlAt(trade: TrackedTrade, price: number): number {
   const move =
     trade.direction === "BUY"
       ? (price - trade.entryPrice) / trade.entryPrice
       : (trade.entryPrice - price) / trade.entryPrice;
-  return applyCosts(move * 100);
+  return move * 100;
+}
+
+/** Net return, using the same realistic cost model as the backtest. */
+function pnlAt(trade: TrackedTrade, price: number): number {
+  const cost = tradeCostPct(trade.entryPrice, trade.initialStopLoss ?? trade.stopLoss);
+  return applyCosts(grossPnlAt(trade, price), cost);
 }
 
 function firstTouch(trade: TrackedTrade, bar: Bar): "target_hit" | "stop_hit" | null {
@@ -163,6 +171,7 @@ function firstTouch(trade: TrackedTrade, bar: Bar): "target_hit" | "stop_hit" | 
 /** Close a trade at a level, booking the net P&L. */
 function closeAt(trade: TrackedTrade, price: number, status: TradeStatus, at: Date): void {
   trade.status = status;
+  trade.pnlPctGross = grossPnlAt(trade, price);
   trade.pnlPct = pnlAt(trade, price);
   trade.closedAt = at.toISOString();
 }
@@ -240,6 +249,7 @@ export function applyBar(
 
   trade.lastPrice = bar.close;
   trade.lastPriceAt = at.toISOString();
+  trade.pnlPctGross = grossPnlAt(trade, bar.close);
   trade.pnlPct = pnlAt(trade, bar.close);
 
   const hit = firstTouch(trade, bar);
@@ -395,6 +405,7 @@ export async function refreshPrices(
             const latest = bars[bars.length - 1];
             liveT.lastPrice = latest.close;
             liveT.lastPriceAt = new Date(latest.date).toISOString();
+            liveT.pnlPctGross = grossPnlAt(liveT, latest.close);
             liveT.pnlPct = pnlAt(liveT, latest.close);
           }
           updated++;
@@ -462,6 +473,17 @@ export function realizedR(t: TrackedTrade): number | null {
   const rp = riskPct(t);
   if (rp === null || t.pnlPct === null || rp === 0) return null;
   return t.pnlPct / rp;
+}
+
+/**
+ * Realised R before trading costs. Falls back to the net figure for older
+ * ledger rows that predate gross P&L being stored.
+ */
+export function realizedRGross(t: TrackedTrade): number | null {
+  const rp = riskPct(t);
+  const gross = t.pnlPctGross ?? t.pnlPct;
+  if (rp === null || gross === null || rp === 0) return null;
+  return gross / rp;
 }
 
 function mean(xs: number[]): number | null {

@@ -34,6 +34,7 @@ test("the API mounts and serves its read routes", async (t) => {
     "/api/scorecard",
     "/api/sweep",
     "/api/walkforward",
+    "/api/forward",
     "/api/backtest",
   ]) {
     const res = await fetch(base + route);

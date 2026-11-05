@@ -2,7 +2,7 @@ import type { Candle, Candidate } from "../engine/signals.js";
 import { detectSignal } from "../engine/signals.js";
 import type { Direction } from "../tracker/trades.js";
 import { touchOutcome } from "../tracker/levels.js";
-import { applyCosts } from "../costs.js";
+import { applyCosts, tradeCostPct } from "../costs.js";
 
 export type Outcome = "target_hit" | "stop_hit" | "expired";
 
@@ -157,7 +157,7 @@ export function simulateEntry(
     direction === "BUY"
       ? ((exitPrice - entryPrice) / entryPrice) * 100
       : ((entryPrice - exitPrice) / entryPrice) * 100;
-  const pnlPct = applyCosts(pnlPctGross);
+  const pnlPct = applyCosts(pnlPctGross, tradeCostPct(entryPrice, initialStop));
   const rMultiple = initialRisk > 0 ? pnlPct / ((initialRisk / entryPrice) * 100) : 0;
 
   return {

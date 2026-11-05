@@ -10,6 +10,8 @@ export interface SweepRow {
   winRate: number | null;
   avgPnlPct: number | null;
   expectancyR: number | null;
+  grossExpectancyR: number | null;
+  costR: number | null;
   totalR: number | null;
 }
 
@@ -22,6 +24,8 @@ function rowFor(config: StrategyConfig, trades: ConfigResult["trades"]): SweepRo
     winRate: b.winRate,
     avgPnlPct: b.avgPnlPct,
     expectancyR: b.expectancyR,
+    grossExpectancyR: b.grossExpectancyR,
+    costR: b.costR,
     totalR: b.totalR,
   };
 }
@@ -46,9 +50,13 @@ export interface WalkForwardRow {
   label: string;
   isTrades: number;
   isExpectancyR: number | null;
+  /** Cost drag on the in-sample expectancy, in R. */
+  isCostR: number | null;
   oosTrades: number;
   oosExpectancyR: number | null;
   oosWinRate: number | null;
+  /** Cost drag on the out-of-sample expectancy, in R. */
+  oosCostR: number | null;
   /**
    * Positive expectancy IN-SAMPLE with enough trades. Deliberately IS-only:
    * the previous definition required a positive OOS as well, which sounds
@@ -107,9 +115,11 @@ export function walkForward(
       label: describeConfig(r.config),
       isTrades: isT.length,
       isExpectancyR: isB.expectancyR,
+      isCostR: isB.costR,
       oosTrades: oosT.length,
       oosExpectancyR: oosB.expectancyR,
       oosWinRate: oosB.winRate,
+      oosCostR: oosB.costR,
       trusted,
     };
   });

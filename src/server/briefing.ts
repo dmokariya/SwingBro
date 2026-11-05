@@ -249,7 +249,7 @@ export function buildBriefing(input: BriefingInput): Briefing {
       `Last backtest: ${input.report.trades} trades, expectancy ${
         o.expectancyR === null ? "n/a" : signed(o.expectancyR, "R")
       }. Sample is the current Nifty 500 list replayed over history (survivorship bias), ` +
-        `with a flat round-trip cost deducted.`
+        `with realistic delivery costs (STT, exchange, GST, stamp, DP and slippage) deducted.`
     );
     if (input.strategy && strategyFingerprint(input.report.config) !== strategyFingerprint(input.strategy)) {
       research.push(

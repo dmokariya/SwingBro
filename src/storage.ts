@@ -8,8 +8,19 @@ import { dirname, join } from "path";
 // the next write permanently destroyed whatever history they held.
 export const DATA_DIR = join(process.env.HOME || "/tmp", ".swingbro");
 
+// Backups live outside ~/.swingbro so a lost or wiped state directory can still
+// be recovered. Keep them with the other trading apps' backups under
+// ~/Documents/TradingBackups/<App> rather than next to the live state.
+export const BACKUP_DIR =
+  process.env.SWINGBRO_BACKUP_DIR ||
+  join(process.env.HOME || "/tmp", "Documents", "TradingBackups", "SwingBro");
+
 export function dataFile(name: string): string {
   return join(DATA_DIR, name);
+}
+
+export function backupFile(name: string): string {
+  return join(BACKUP_DIR, name);
 }
 
 export function readJson<T>(file: string, fallback: T): T {

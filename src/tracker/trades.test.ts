@@ -141,10 +141,11 @@ test("breakeven stop ratchets to entry once 1R is reached", () => {
     assert.equal(trade.stopLoss, 100);
     assert.equal(trade.status, "tracking");
 
-    // Next bar dips to the ratcheted stop: closes flat, not a loss.
+    // Next bar dips to the ratcheted stop: closes flat before costs, then the
+    // round-trip cost turns it into a small real loss.
     applyBar(trade, bar({ high: 101, low: 99, close: 99 }));
     assert.equal(trade.status, "stop_hit");
-    assert.equal(trade.pnlPct, 0);
+    assert.ok((trade.pnlPct ?? 0) < 0);
   } finally {
     delete process.env.BREAKEVEN_AT_R;
   }

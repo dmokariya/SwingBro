@@ -53,6 +53,17 @@ test("expectancy is the mean realised R", () => {
   assert.equal(b.totalR, 1);
 });
 
+test("cost drag is the gap between gross and net expectancy, in R", () => {
+  const trades = [
+    resolved({ id: "a", pnlPct: 8, pnlPctGross: 9 }), // risk 5% => +1.8R gross, +1.6R net
+    resolved({ id: "b", pnlPct: -4, pnlPctGross: -3, status: "stop_hit" }), // -0.6R / -0.8R
+  ];
+  const b = computeBucket("all", trades);
+  assert.ok(Math.abs((b.grossExpectancyR ?? 0) - 0.6) < 1e-9);
+  assert.ok(Math.abs((b.expectancyR ?? 0) - 0.4) < 1e-9);
+  assert.ok(Math.abs((b.costR ?? 0) - 0.2) < 1e-9);
+});
+
 test("degenerate risk (stop == entry) yields no R but still scores P&L", () => {
   const trades = [resolved({ id: "a", stopLoss: 100, pnlPct: 3 })];
   const b = computeBucket("all", trades);

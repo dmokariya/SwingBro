@@ -18,6 +18,7 @@ import {
   loadBacktestReport,
 } from "../backtest/job.js";
 import type { WalkForwardResult, SweepRow } from "../backtest/research.js";
+import type { ForwardPaperResult } from "../backtest/forward.js";
 import { buildBriefing } from "./briefing.js";
 import { checkAuth } from "../auth/watcher.js";
 import {
@@ -35,6 +36,7 @@ const HISTORY_FILE = dataFile("history.json");
 const META_FILE = dataFile("scan-meta.json");
 const SWEEP_FILE = dataFile("last-sweep.json");
 const WF_FILE = dataFile("last-walkforward.json");
+const FORWARD_FILE = dataFile("last-forward-paper.json");
 
 // Derived from the bundled constituent list so the number can never drift from
 // the universe actually scanned.
@@ -364,6 +366,10 @@ router.get("/sweep", (_req, res) => {
 
 router.get("/walkforward", (_req, res) => {
   res.json(readJson<WalkForwardResult | null>(WF_FILE, null));
+});
+
+router.get("/forward", (_req, res) => {
+  res.json(readJson<ForwardPaperResult | null>(FORWARD_FILE, null));
 });
 
 // Plain-English briefing: what happened today and what to expect.

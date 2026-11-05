@@ -1,5 +1,5 @@
 import type { TrackedTrade } from "../tracker/trades.js";
-import { realizedR } from "../tracker/trades.js";
+import { realizedR, realizedRGross } from "../tracker/trades.js";
 import { tradingDaysBetween } from "../time.js";
 
 /**
@@ -18,8 +18,12 @@ export interface Bucket {
   flats: number;
   winRate: number | null;
   avgPnlPct: number | null;
-  /** Mean realised R-multiple over resolved trades. */
+  /** Mean realised R-multiple over resolved trades, net of costs. */
   expectancyR: number | null;
+  /** Mean realised R-multiple before costs. */
+  grossExpectancyR: number | null;
+  /** Expectancy given up to trading costs, in R (gross - net). */
+  costR: number | null;
   /** Sum of realised R-multiples (total risk-adjusted profit). */
   totalR: number | null;
   avgHoldDays: number | null;
@@ -52,6 +56,11 @@ export function computeBucket(key: string, trades: TrackedTrade[]): Bucket {
   const losses = resolved.filter((t) => (t.pnlPct ?? 0) < 0);
   const flats = resolved.filter((t) => (t.pnlPct ?? 0) === 0);
   const rs = resolved.map(realizedR).filter((r): r is number => r !== null);
+  const grossRs = resolved
+    .map(realizedRGross)
+    .filter((r): r is number => r !== null);
+  const expectancyR = mean(rs);
+  const grossExpectancyR = mean(grossRs);
 
   const holds = resolved
     .filter((t) => t.closedAt)
@@ -66,7 +75,12 @@ export function computeBucket(key: string, trades: TrackedTrade[]): Bucket {
     flats: flats.length,
     winRate: resolved.length ? (wins.length / resolved.length) * 100 : null,
     avgPnlPct: mean(resolved.map((t) => t.pnlPct ?? 0)),
-    expectancyR: mean(rs),
+    expectancyR,
+    grossExpectancyR,
+    costR:
+      grossExpectancyR !== null && expectancyR !== null
+        ? grossExpectancyR - expectancyR
+        : null,
     totalR: rs.length ? rs.reduce((a, b) => a + b, 0) : null,
     avgHoldDays: mean(holds),
   };

@@ -19,6 +19,7 @@ function row(b: Bucket): string {
     wr.padStart(6),
     pct(b.avgPnlPct).padStart(9),
     r(b.expectancyR).padStart(9),
+    r(b.costR).padStart(7),
     r(b.totalR).padStart(9),
   ].join("");
 }
@@ -30,6 +31,7 @@ const HEADER = [
   "win%".padStart(6),
   "avgPnl".padStart(9),
   "expR".padStart(9),
+  "costR".padStart(7),
   "totR".padStart(9),
 ].join("");
 
@@ -81,6 +83,7 @@ const SWEEP_HEADER = [
   "win%".padStart(6),
   "avgPnl".padStart(9),
   "expR".padStart(9),
+  "costR".padStart(7),
   "totR".padStart(9),
 ].join("");
 
@@ -96,6 +99,7 @@ function sweepRow(rw: SweepRow): string {
     wr.padStart(6),
     pct(rw.avgPnlPct).padStart(9),
     r(rw.expectancyR).padStart(9),
+    r(rw.costR).padStart(7),
     r(rw.totalR).padStart(9),
   ].join("");
 }
@@ -140,9 +144,9 @@ export function formatWalkForward(result: WalkForwardResult): string {
         `SELECTED ON IN-SAMPLE (positive IS expectancy, >=${result.minIsTrades} trades):`,
         ...trusted.map(
           (row) =>
-            `  ${row.config.name} (${row.label})  IS ${r(row.isExpectancyR)}  OOS ${r(
-              row.oosExpectancyR
-            )} [OOS reported, not selected on]`
+            `  ${row.config.name} (${row.label})  IS ${r(row.isExpectancyR)} ` +
+              `(cost ${r(row.isCostR)})  OOS ${r(row.oosExpectancyR)} ` +
+              `(cost ${r(row.oosCostR)}) [OOS reported, not selected on]`
         ),
       ]
     : ["", "IN-SAMPLE: nothing cleared the expectancy floor — no config is worth trading."];

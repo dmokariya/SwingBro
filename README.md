@@ -76,10 +76,11 @@ putting your own auth in front of it.
 | `npm run backtest -- --limit 100` | Backtest N symbols and print a report |
 
 Backtest flags: `--limit N`, `--symbols A,B,C`, `--from YYYY-MM-DD`,
-`--to YYYY-MM-DD`, `--entry nextOpen\|close`, `--no-cache`. When `--limit` is
-used without `--symbols`, the sample is a **seeded random draw** (not the first
-N alphabetically). History is cached in `~/.swingbro/backtest-cache/` and the
-cache clips to the requested window and expires after 24h.
+`--to YYYY-MM-DD`, `--entry nextOpen\|close`, `--no-cache`, `--offline`
+(reuse an expired cache), `--cache-max-age-days N`. When `--limit` is used
+without `--symbols`, the sample is a **seeded random draw** (not the first N
+alphabetically). History is cached in `~/.swingbro/backtest-cache/`, clips to
+the requested window, and normally expires after 24h.
 
 ## Strategy & research
 
@@ -96,6 +97,11 @@ npm run backtest -- --limit 100 --from 2022-01-01 --sweep
 
 # Pick a config on in-sample data, then judge it held-out, once
 npm run backtest -- --limit 100 --from 2022-01-01 --walkforward --split 2025-01-01
+
+# Forward-paper the top 3-engine s1/t1 configs for at least 6 months
+npm run backtest -- --limit 499 --from 2023-01-01 --to 2026-10-12 \
+  --forward --since 2025-01-01 --plan-engines 3 --plan-stop 1 --plan-target 1 \
+  --plan-topk 3 --offline
 ```
 
 **Read the walk-forward output correctly.** Selection is in-sample only. The
@@ -106,14 +112,31 @@ into training data. If you iterate against it, it is no longer out-of-sample.
 `sweep` and `walk-forward` cache raw signal generation per engine variant, so
 only the cheap axes (stops, targets, selectivity) are re-run.
 
+### Forward paper
+
+`--forward` selects the top-K configs *by in-sample expectancy only*, then
+scores them on entries from `--since` onward. The forward window must be at
+least `--min-forward-months` (6 by default); a shorter window is rejected rather
+than reported as validation. `--plan-engines`, `--plan-stop`, `--plan-target`
+and `--plan-topn` choose which configs are eligible; `--plan-topk` sets how many
+are carried forward. The result is written to
+`~/.swingbro/last-forward-paper.json`, exposed at `GET /api/forward`, and shown
+on the dashboard's Research panel. It is a retrospective forward replay over
+cached bars, not live trading.
+
 ### Costs
 
-Both the backtest and the live tracker deduct a flat **round-trip cost** from
-every return (`DEFAULT_COST_PCT = 0.4`, override with `SWINGBRO_COST_PCT`). It
-is a rough blend of brokerage, STT/exchange/GST/stamp and one tick of slippage —
-deliberately not calibrated. Set it to your own estimate (or run a sensitivity
-sweep) before believing small edges. A strategy that survives only at 0% cost is
-not a strategy.
+Both the backtest and the live tracker deduct a **realistic Indian equity
+delivery round trip** from every return. The model itemises brokerage, STT,
+exchange transaction charges, GST, SEBI fees, stamp duty, the flat DP charge per
+sell and one tick of slippage per side. On a ₹1L position the default is roughly
+**0.34%** (≈0.32% variable plus DP), and the DP component is amortised against
+the notional implied by the configured risk budget. Reports print `costR`, the
+expectancy given up to costs, alongside net `expR`, so the drag is explicit
+rather than hidden. Each component is overridable (`SWINGBRO_STT_PCT`,
+`SWINGBRO_SLIPPAGE_PCT`, `SWINGBRO_DP_CHARGE`, …), and `SWINGBRO_COST_PCT`
+still forces a blunt flat percentage. A strategy that survives only at 0% cost
+is not a strategy.
 
 ### Slippage and fills
 
@@ -135,12 +158,19 @@ first.
 | `RISK_PER_TRADE_PCT` | `1` | Risk per trade, in % of capital |
 | `REGIME_GATE` | `on` | Set `off` to keep BUY signals in risk-off markets |
 | `BREAKEVEN_AT_R` | `0` | Manual override for moving the stop to entry (config value is used otherwise) |
-| `SWINGBRO_COST_PCT` | `0.4` | Round-trip cost in percent |
+| `SWINGBRO_COST_PCT` | — | Flat round-trip override; unset uses the itemised model |
+| `SWINGBRO_BROKERAGE_PCT` | `0` | Brokerage per side (Zerodha delivery is free) |
+| `SWINGBRO_STT_PCT` | `0.1` | STT per side |
+| `SWINGBRO_SLIPPAGE_PCT` | `0.05` | Slippage per side |
+| `SWINGBRO_DP_CHARGE` | `13.5` | Flat DP charge per sell (₹, plus GST) |
 | `SCAN_TIMEOUT_MS` | `600000` | Cancel a scan that runs longer than this (10 min); a notification is sent |
 | `SWINGBRO_NOTIFY` | `on` | Set `off` to suppress macOS desktop notifications |
+| `SWINGBRO_BACKUP_DIR` | `~/Documents/TradingBackups/SwingBro` | Where ledger backups are written |
 
 State lives in `~/.swingbro/` (tokens, candidates, trades, history, backtest
-report and cache). Corrupt JSON is quarantined as `*.corrupt-<timestamp>` rather
+report, sweep, walk-forward, forward-paper and cache). Backups go to
+`~/Documents/TradingBackups/SwingBro/` so they survive losing the state
+directory. Corrupt JSON is quarantined as `*.corrupt-<timestamp>` rather
 than silently overwritten.
 
 ## HTTP API
@@ -159,6 +189,7 @@ than silently overwritten.
 | `POST` | `/api/backtest` | Start a bounded backtest (`{ limit }`) |
 | `GET` | `/api/sweep` | Last saved parameter sweep |
 | `GET` | `/api/walkforward` | Last saved walk-forward result |
+| `GET` | `/api/forward` | Last saved forward-paper result |
 
 ## Layout
 
@@ -222,8 +253,10 @@ These are real and intentionally disclosed rather than hidden:
 - **Barrier geometry.** With a target at distance *d* and a stop at *2d*, a
   zero-skill random walk wins ≈ 2/3 of the time and has ≈ 0 expectancy. A high
   win rate alone is not an edge; use expectancy/R and costs.
-- **Rough costs.** The 0.4% round-trip default is a placeholder, not a
-  calibrated model. Intrabar fills still assume the level is available.
+- **Costs are modelled, fills are still optimistic.** The delivery cost model
+  itemises the real charges, but intrabar fills still assume the level is
+  available and slippage is a flat per-side tick rather than order-book,
+  volatility- or size-dependent.
 - **No authentication, loopback only.** The Host/Origin check is not a
   substitute for auth on a shared or remote host.
 - **Holidays are not modelled.** Trading-day arithmetic skips weekends only, so

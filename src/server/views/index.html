@@ -246,7 +246,7 @@
 </table>
 
 <h2 class="section">Research
-  <span class="section-hint">saved walk-forward and sweep runs (regenerate with npm run backtest -- --walkforward)</span>
+  <span class="section-hint">saved walk-forward, forward-paper and sweep runs (regenerate with npm run backtest -- --walkforward / --forward)</span>
 </h2>
 
 <div class="meta" id="wfSummary">No walk-forward run saved yet.</div>
@@ -259,6 +259,19 @@
   </thead>
   <tbody id="wfRows">
     <tr><td colspan="8" class="empty">No walk-forward run yet</td></tr>
+  </tbody>
+</table>
+
+<div class="meta" id="fwSummary">No forward-paper run saved yet.</div>
+<table style="margin-bottom:16px">
+  <thead>
+    <tr>
+      <th>Config</th><th>Shape</th><th>IS n</th><th>IS expR</th><th>IS cost</th>
+      <th>FWD n</th><th>FWD win%</th><th>FWD expR</th><th>FWD cost</th><th>FWD totR</th>
+    </tr>
+  </thead>
+  <tbody id="fwRows">
+    <tr><td colspan="10" class="empty">No forward-paper run yet</td></tr>
   </tbody>
 </table>
 
@@ -757,7 +770,7 @@
     await safe("briefing", async () => renderBriefing(await api("/briefing")));
   }
 
-  function renderResearch(sweepPayload, wf) {
+  function renderResearch(sweepPayload, wf, fw) {
     const sweep = (sweepPayload && sweepPayload.rows) || [];
     document.getElementById("sweepRows").innerHTML = sweep.length
       ? sweep.slice(0, 40).map(r =>
@@ -773,6 +786,31 @@
             <td>${signed(r.totalR, "R")}</td>
           </tr>`).join("")
       : '<tr><td colspan="9" class="empty">No sweep run saved yet</td></tr>';
+
+    const fwSummary = document.getElementById("fwSummary");
+    const fwBody = document.getElementById("fwRows");
+    if (!fw || !fw.selected) {
+      fwSummary.textContent = "No forward-paper run saved yet.";
+      fwBody.innerHTML = '<tr><td colspan="10" class="empty">No forward-paper run yet</td></tr>';
+    } else {
+      fwSummary.textContent =
+        `Forward ${String(fw.forwardStart).slice(0, 10)} to ${String(fw.forwardEnd).slice(0, 10)} ` +
+        `(${Number(fw.forwardMonths).toFixed(1)} months) · costs: ${fw.costs} · ` +
+        `top ${fw.selected.length} selected on in-sample expectancy`;
+      fwBody.innerHTML = fw.selected.map(r =>
+        `<tr>
+          <td style="font-weight:600">${esc(r.config.name)}</td>
+          <td class="engine-list">${esc(r.label)}</td>
+          <td>${r.isTrades}</td>
+          <td>${signed(r.isExpectancyR, "R")}</td>
+          <td>${signed(r.isCostR, "R")}</td>
+          <td>${r.forwardTrades}</td>
+          <td>${r.forwardWinRate == null ? "-" : Math.round(r.forwardWinRate) + "%"}</td>
+          <td class="${r.forwardExpectancyR >= 0 ? "pnl pos" : "pnl neg"}">${signed(r.forwardExpectancyR, "R")}</td>
+          <td>${signed(r.forwardCostR, "R")}</td>
+          <td>${signed(r.forwardTotalR, "R")}</td>
+        </tr>`).join("") || '<tr><td colspan="10" class="empty">No configs matched</td></tr>';
+    }
 
     const summary = document.getElementById("wfSummary");
     const body = document.getElementById("wfRows");
@@ -801,7 +839,8 @@
   }
 
   async function loadResearch() {
-    await safe("research", async () => renderResearch(await api("/sweep"), await api("/walkforward")));
+    await safe("research", async () =>
+      renderResearch(await api("/sweep"), await api("/walkforward"), await api("/forward")));
   }
 
   async function loadSaved() {

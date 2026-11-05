@@ -38,7 +38,7 @@ export async function loadDailyHistory(
   token: number,
   from: Date,
   to: Date,
-  opts: { noCache?: boolean } = {}
+  opts: { noCache?: boolean; maxAgeMs?: number } = {}
 ): Promise<Candle[]> {
   const file = cacheFile(token);
   const fromStr = istDateStr(from);
@@ -48,7 +48,8 @@ export async function loadDailyHistory(
     const cached = readJson<CacheEntry | null>(file, null);
     if (cached?.candles?.length && cached.from <= fromStr && cached.to >= toStr) {
       const age = Date.now() - new Date(cached.fetchedAt).getTime();
-      if (Number.isFinite(age) && age <= CACHE_MAX_AGE_MS) {
+      const maxAge = opts.maxAgeMs ?? CACHE_MAX_AGE_MS;
+      if (Number.isFinite(age) && age <= maxAge) {
         const toMs = to.getTime();
         return cached.candles.filter((c) => c.date <= toMs);
       }

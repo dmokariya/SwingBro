@@ -87,6 +87,7 @@ export function toTracked(bt: BacktestTrade): TrackedTrade {
     lastPrice: bt.exitPrice,
     lastPriceAt: new Date(bt.exitDate).toISOString(),
     pnlPct: bt.pnlPct,
+    pnlPctGross: bt.pnlPctGross,
     closedAt: new Date(bt.exitDate).toISOString(),
     barsHeld: bt.barsHeld,
   };
@@ -137,8 +138,9 @@ export function reportFromResults(
       "SURVIVORSHIP BIAS: the universe is the current Nifty 500 constituent list " +
         "replayed over history. Names delisted before today are absent, so this " +
         "sample is tilted toward winners.",
-      "Costs: a flat round-trip percentage is deducted from every trade " +
-        "(override with SWINGBRO_COST_PCT).",
+      "Costs: a realistic Indian equity delivery round trip (STT, exchange, " +
+        "GST, SEBI, stamp, DP and slippage) is deducted from every trade. " +
+        "SWINGBRO_COST_PCT still forces a flat override.",
     ],
   };
 }

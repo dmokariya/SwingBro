@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { Candle, Candidate } from "../engine/signals.js";
 import { simulateSymbol } from "./simulate.js";
-import { applyCosts } from "../costs.js";
+import { applyCosts, tradeCostPct } from "../costs.js";
 
 function candle(close: number, over: Partial<Candle> = {}): Candle {
   return {
@@ -64,10 +64,10 @@ test("next-open entry and intrabar target hit", () => {
   assert.ok(Math.abs(t.pnlPctGross - gross) < 1e-9);
   // Costs must be deducted, so the reported pnlPct is strictly smaller.
   assert.ok(t.pnlPct < gross);
-  assert.ok(Math.abs(t.pnlPct - applyCosts(gross)) < 1e-9);
+  assert.ok(Math.abs(t.pnlPct - applyCosts(gross, tradeCostPct(101, 95))) < 1e-9);
   // R is measured off the net return, so it too reflects the friction paid.
   const riskPct = ((101 - 95) / 101) * 100;
-  assert.ok(Math.abs(t.rMultiple - applyCosts(gross) / riskPct) < 1e-9);
+  assert.ok(Math.abs(t.rMultiple - applyCosts(gross, tradeCostPct(101, 95)) / riskPct) < 1e-9);
 });
 
 test("stop is assumed first when a bar spans both levels", () => {
@@ -104,7 +104,9 @@ test("breakevenAtR ratchets the stop to entry", () => {
   assert.equal(trades.length, 1);
   assert.equal(trades[0].outcome, "stop_hit");
   assert.equal(trades[0].exitPrice, 100);
-  assert.equal(trades[0].rMultiple, 0);
+  // A breakeven exit still pays the round-trip cost, so R is slightly negative.
+  assert.ok(trades[0].rMultiple < 0);
+  assert.ok(trades[0].rMultiple > -0.5);
 });
 
 test("no signal means no trades", () => {
@@ -140,7 +142,9 @@ test("a next-open fill that gaps past the stop never books the stop as a win", (
   assert.equal(t.outcome, "stop_hit");
   assert.equal(t.exitPrice, 90); // filled at the gap open, not the stale stop
   assert.ok(Math.abs(t.pnlPctGross) < 1e-9); // flat, not the phantom +5.5%
-  assert.ok(Math.abs(t.rMultiple) < 1e-9);
+  // Net of costs the flat fill is a small loss, never a phantom win.
+  assert.ok(t.rMultiple < 0);
+  assert.ok(t.rMultiple > -0.5);
 });
 
 test("a next-open fill that gaps past the target exits at the open, never better", () => {
