@@ -17,7 +17,12 @@
            launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.swingbro.server.plist
 
          The runner resolves Node at runtime, writes logs to
-         ~/Library/Logs/SwingBro/ and rotates them at 5 MB. -->
+         ~/Library/Logs/SwingBro/ and rotates them at 5 MB.
+
+         PowerStation is the single authority for on/off. RunAtLoad must stay
+         false: PowerStation re-applies its remembered state once per boot, and
+         a login-time launch would start SwingBro even when the board has it
+         switched off (wasting CPU until enforcement catches up). -->
     <key>ProgramArguments</key>
     <array>
         <string>/bin/sh</string>
@@ -26,7 +31,7 @@
     </array>
 
     <key>RunAtLoad</key>
-    <true/>
+    <false/>
 
     <key>KeepAlive</key>
     <true/>
