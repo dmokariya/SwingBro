@@ -166,6 +166,7 @@ first.
 | `SCAN_TIMEOUT_MS` | `600000` | Cancel a scan that runs longer than this (10 min); a notification is sent |
 | `SWINGBRO_NOTIFY` | `on` | Set `off` to suppress macOS desktop notifications |
 | `SWINGBRO_BACKUP_DIR` | `~/Documents/TradingBackups/SwingBro` | Where ledger backups are written |
+| `SWINGBRO_SCAN_DISABLED` | — | Set to `1` to stop automatic scans while keeping the server up |
 
 State lives in `~/.swingbro/` (tokens, candidates, trades, history, backtest
 report, sweep, walk-forward, forward-paper and cache). Backups go to

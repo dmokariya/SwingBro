@@ -74,6 +74,15 @@ let intervalId: ReturnType<typeof setInterval> | null = null;
 let lastSlotFired = "";
 let lastSkippedSlot = "";
 
+/**
+ * Kill switch for unattended scans. The server keeps running (dashboard, API,
+ * ledger inspection) but no slot fires. Manual scans still work, so a person
+ * can deliberately run one during research; this only stops the automation.
+ */
+export function scansDisabled(): boolean {
+  return process.env.SWINGBRO_SCAN_DISABLED === "1";
+}
+
 // Injected by the server: a scan that already succeeded after this slot means
 // the slot is covered (including a manual scan).
 type LastScanAtProvider = () => Date | null;
@@ -84,6 +93,7 @@ export function setLastScanAtProvider(fn: LastScanAtProvider) {
 }
 
 export async function tickScheduler(now: Date = new Date()): Promise<void> {
+  if (scansDisabled()) return;
   const due = selectDueSlot(now, getLastScanAt());
   if (!due) return;
 
@@ -118,6 +128,10 @@ export async function tickScheduler(now: Date = new Date()): Promise<void> {
 
 export function startScheduler() {
   if (intervalId) return;
+  if (scansDisabled()) {
+    console.log("Scheduler paused (SWINGBRO_SCAN_DISABLED=1); automatic scans are off.");
+    return;
+  }
   const slots = SCAN_SLOTS_IST.map(
     (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} IST`
   ).join(", ");

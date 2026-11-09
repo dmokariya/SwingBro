@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isMarketOpen, selectDueSlot } from "./scan.js";
+import { isMarketOpen, selectDueSlot, setLastScanAtProvider, setScanRunner, tickScheduler } from "./scan.js";
 
 // All instants are UTC; comments give the IST wall clock.
 const at = (iso: string) => new Date(iso);
@@ -44,4 +44,20 @@ test("the latest due slot wins when several were missed", () => {
   const due = selectDueSlot(at("2026-10-27T09:47:00Z")); // 15:17 IST
   assert.equal(due?.slot, 15 * 60 + 15);
   assert.equal(due?.catchUp, false);
+});
+
+test("the kill switch stops a due slot from firing", async () => {
+  process.env.SWINGBRO_SCAN_DISABLED = "1";
+  let calls = 0;
+  setScanRunner(async () => {
+    calls++;
+    return null;
+  });
+  setLastScanAtProvider(() => null);
+  try {
+    await tickScheduler(at("2026-10-27T03:55:00Z")); // 09:25 IST, normally due
+    assert.equal(calls, 0);
+  } finally {
+    delete process.env.SWINGBRO_SCAN_DISABLED;
+  }
 });
