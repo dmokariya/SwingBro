@@ -111,5 +111,3 @@ npm run backtest -- --limit 100 --walkforward --split 2025-01-01
 Environment variables: `KITE_API_KEY`, `KITE_API_SECRET`, `ZEBRA_ROOT` (optional sibling session), `PORT`, `HOST`, `MIN_TURNOVER`, `CAPITAL`, `RISK_PER_TRADE_PCT`, `REGIME_GATE`, `SWINGBRO_SCAN_DISABLED`, `SWINGBRO_BACKUP_DIR`, `SCAN_TIMEOUT_MS`, and the cost overrides `SWINGBRO_COST_PCT`, `SWINGBRO_STT_PCT`, `SWINGBRO_SLIPPAGE_PCT`, `SWINGBRO_DP_CHARGE`. Tokens live in `~/.swingbro`; backups default to `~/Documents/TradingBackups/SwingBro`.
 
 > Research tool, not investment advice. The known limitations, survivorship bias among them, are listed above.
-
-Built with AI-assisted development under my direction.
