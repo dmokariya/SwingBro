@@ -11,7 +11,7 @@
     "start:dist": "npm run build && node dist/index.js",
     "typecheck": "tsc --noEmit && tsc --noEmit --project tsconfig.tests.json",
     "backtest": "tsx src/backtest/cli.ts",
-    "test": "node --import tsx --test \"src/**/*.test.ts\"",
+    "test": "node --import tsx --test $(find src -name '*.test.ts' | sort)",
     "smoke": "node --import tsx --test src/server/smoke.test.ts",
     "check": "npm run typecheck && npm test && npm run smoke"
   },
